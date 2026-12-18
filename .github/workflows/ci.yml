@@ -35,9 +35,9 @@ jobs:
       - name: Interface (type check and build)
         working-directory: Apps/YotsubaShader.Hub/ui
         run: |
-          npm ci
-          npx svelte-check
-          npx vite build
+          npm ci --no-audit --no-fund
+          npm run check
+          npm run build
       - name: Hub and community server
         run: |
           dotnet build Apps/YotsubaShader.Hub/YotsubaShader.Hub.csproj -c Release
