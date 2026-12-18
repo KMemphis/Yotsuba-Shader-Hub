@@ -85,7 +85,7 @@ internal sealed partial class ShaderCompiler
 
     private static async Task<(int Exit, string Log)> RunAsync(string cli, string dir, string[] args, CancellationToken ct)
     {
-        var psi = new ProcessStartInfo(cli) { WorkingDirectory = dir, RedirectStandardOutput = true, RedirectStandardError = true };
+        var psi = new ProcessStartInfo(cli) { WorkingDirectory = dir, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
         foreach (var a in args) psi.ArgumentList.Add(a);
         psi.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
         psi.Environment["DOTNET_NOLOGO"] = "1";
