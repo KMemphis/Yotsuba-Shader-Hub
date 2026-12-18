@@ -19,6 +19,7 @@
     fna: { hue: '#9a5cff', logo: '/engines/fna.png', file: '.fxb' },
     godot: { hue: '#37a2e0', logo: '/engines/godot.svg', file: '.gdshader' },
     cuda: { hue: '#76b900', logo: '/engines/cuda.svg', file: '.cu' },
+    unity: { hue: '#222c37', logo: '/engines/unity.svg', file: '.shader · .compute' },
   };
 
   // Graphics APIs ship inside the compiler: they are shown for reference and cannot be installed or updated here.
@@ -196,7 +197,6 @@
   .card {
     display: flex; flex-direction: column; gap: 12px; padding: 18px; border-radius: 18px; overflow: hidden;
     background: radial-gradient(120% 70% at 0% 0%, color-mix(in srgb, var(--hue) 22%, transparent), transparent 60%), var(--panel);
-    border: 1px solid color-mix(in srgb, var(--hue) 30%, var(--line));
     transition: transform .18s ease, box-shadow .18s ease;
   }
   .card:hover { transform: translateY(-3px); box-shadow: 0 14px 34px -14px color-mix(in srgb, var(--hue) 60%, transparent); }
