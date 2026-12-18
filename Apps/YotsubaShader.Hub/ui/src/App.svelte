@@ -62,7 +62,7 @@
   <main>
     {#if bannerVisible() && view !== 'news' && view !== 'install'}
       <div class="banner">
-        <span>Yotsuba Shader {updates.status?.latestVersion} is available.</span>
+        <span>Yotsuba Shader Hub {updates.status?.latestVersion} is available.</span>
         <button onclick={() => (view = 'news')}>See what's new</button>
         <button class="x" aria-label="Dismiss" onclick={() => dismiss(updates.status!.latestVersion!)}>✕</button>
       </div>

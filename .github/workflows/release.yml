@@ -1,0 +1,182 @@
+name: Release Hub
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing stable GitHub Release tag to retry
+        required: true
+        type: string
+      compiler_ref:
+        description: Ref of KMemphis/YotsubaShader used to build the bundled docs, site and playground
+        required: false
+        default: main
+        type: string
+
+concurrency:
+  group: hub-release-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  validate:
+    if: ${{ github.event_name == 'workflow_dispatch' || !github.event.release.prerelease }}
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      compiler_ref: ${{ steps.ref.outputs.ref }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.tag }}
+      - name: Validate stable tag
+        id: version
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os, re
+          tag = os.environ['RELEASE_TAG']
+          if not re.fullmatch(r'v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)', tag):
+              raise SystemExit(f'Expected stable vX.Y.Z tag, got {tag!r}')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              output.write(f'version={tag[1:]}\n')
+          PY
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" --jq .draft)" = false
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" --jq .prerelease)" = false
+          git fetch origin main
+          git merge-base --is-ancestor HEAD origin/main
+      - name: Compiler ref
+        id: ref
+        env:
+          COMPILER_REF: ${{ inputs.compiler_ref || 'main' }}
+        run: echo "ref=$COMPILER_REF" >> "$GITHUB_OUTPUT"
+
+  # The bundled content does not depend on the platform: the Hub UI, learn, the website and the playground (with its
+  # WebAssembly backend built from the compiler repository) are built once and every runner packs them into its Hub.
+  content:
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.tag }}
+      - name: Checkout compiler repository (playground and reference sources)
+        uses: actions/checkout@v4
+        with:
+          repository: KMemphis/YotsubaShader
+          ref: ${{ needs.validate.outputs.compiler_ref }}
+          submodules: recursive
+          path: compiler
+      - name: Checkout web repository (learn and site sources)
+        uses: actions/checkout@v4
+        with:
+          repository: KMemphis/YotsubaShader-Web
+          ref: main
+          path: compiler/Web
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Native dependencies of the language projects the playground references
+        working-directory: compiler
+        run: bash ThirdParty/ShadowDusk/tools/restore.sh
+      - name: Build the Hub interface, learn, the site and the playground
+        env:
+          HUB_WEB_ROOT: ${{ github.workspace }}/compiler/Web
+        run: bash scripts/hub/build_content.sh hub-content
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hub-content
+          path: hub-content
+          if-no-files-found: error
+
+  publish-hub:
+    needs: [validate, content]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {rid: win-x64, os: windows-2022}
+          - {rid: win-arm64, os: windows-11-arm}
+          - {rid: linux-x64, os: ubuntu-24.04}
+          - {rid: linux-arm64, os: ubuntu-24.04-arm}
+          - {rid: osx-x64, os: macos-15-intel}
+          - {rid: osx-arm64, os: macos-15}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.tag }}
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/download-artifact@v4
+        with:
+          name: hub-content
+          path: hub-content
+      - name: Velopack CLI (same version as the Velopack package of the Hub)
+        shell: bash
+        run: |
+          dotnet tool install --global vpk --version 1.2.161
+          echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
+      - name: Publish, check and pack the Hub
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/hub/pack.sh '${{ needs.validate.outputs.version }}' '${{ matrix.rid }}' hub-content hub-out
+      - name: Check the package files of this platform
+        shell: bash
+        run: |
+          test -f 'hub-out/releases.${{ matrix.rid }}.json'
+          ls hub-out/*-'${{ matrix.rid }}'-full.nupkg
+          # The Hub's Download button looks for exactly this name in the release (pack.sh renames the Velopack installer).
+          ls hub-out/Yotsuba-Shader-Hub-'${{ matrix.rid }}'.*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hub-pkg-${{ matrix.rid }}
+          path: hub-out/*
+          if-no-files-found: error
+
+  # Velopack reads releases.<channel>.json to find updates, so the feeds go last: a half-uploaded release never
+  # advertises a package that is not there yet.
+  release-assets:
+    needs: [validate, publish-hub]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: hub-pkg-*
+          path: hub-artifacts
+      - name: Attach the Hub packages of all six platforms
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          for rid in win-x64 win-arm64 linux-x64 linux-arm64 osx-x64 osx-arm64; do
+            test -f "hub-artifacts/hub-pkg-$rid/releases.$rid.json"
+            # Six installers in all (3 systems x 2 architectures), named Yotsuba-Shader-Hub-<rid>.<ext>.
+            ls hub-artifacts/hub-pkg-$rid/Yotsuba-Shader-Hub-$rid.* > /dev/null
+          done
+          find hub-artifacts -type f ! -name 'releases.*.json' ! -name 'RELEASES-*' ! -name 'assets.*.json' -print0 |
+            while IFS= read -r -d '' file; do gh release upload "$RELEASE_TAG" "$file" --clobber; done
+          find hub-artifacts -type f \( -name 'releases.*.json' -o -name 'RELEASES-*' \) -print0 |
+            while IFS= read -r -d '' file; do gh release upload "$RELEASE_TAG" "$file" --clobber; done

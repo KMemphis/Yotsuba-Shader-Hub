@@ -1,0 +1,17 @@
+**/bin/
+**/obj/
+*.DS_Store
+**/.DS_Store
+.idea/
+.local/
+
+# Local checkout of the compiler repository's Web/ folder when working on the bundled content
+/Web/
+# Local checkout of the compiler repository (with Web/ inside) for the playground and docs
+/compiler/
+
+# Output of scripts/hub/pack.sh
+/publish/
+
+# Local data of the community server
+/Apps/YotsubaShader.Community/data/

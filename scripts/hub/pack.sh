@@ -45,7 +45,7 @@ rm -f "$result"
 echo "== Velopack"
 # Previous packages let vpk build delta updates. The first release has none, so failing here is expected and fine.
 if [[ -n "${GH_TOKEN:-}" ]]; then
-  vpk download github --repoUrl "https://github.com/KMemphis/YotsubaShader" --token "$GH_TOKEN" --channel "$rid" --outputDir "$output" \
+  vpk download github --repoUrl "https://github.com/KMemphis/Yotsuba-Shader-Hub" --token "$GH_TOKEN" --channel "$rid" --outputDir "$output" \
     || echo "No earlier Hub package to build deltas from."
 fi
 case "$rid" in

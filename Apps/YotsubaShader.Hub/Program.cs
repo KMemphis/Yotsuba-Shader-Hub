@@ -87,7 +87,7 @@ window.Load(url);
 // .app bundle (so not with `dotnet run`). In that case the in-app banner is the only notice.
 var nativeNotificationsSafe = !OperatingSystem.IsMacOS() || AppContext.BaseDirectory.Contains(".app/Contents/", StringComparison.Ordinal);
 if (nativeNotificationsSafe)
-    updates.NewRelease += r => window.SendNotification($"YotsubaShader {r.Version} is available", "Open Yotsuba Shader Hub to see what is new.");
+    updates.NewRelease += r => window.SendNotification($"Yotsuba Shader Hub {r.Version} is available", "Open Yotsuba Shader Hub to see what is new.");
 updates.StartBackground(stop.Token);
 window.WaitForClose();
 }

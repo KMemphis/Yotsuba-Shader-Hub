@@ -14,7 +14,7 @@ internal sealed record ReleaseInfo(string Tag, string Version, string Name, stri
 
 internal sealed record UpdateStatus(
     string HubVersion, string? LatestVersion, bool HubUpdateAvailable,
-    string? CompilerVersion, bool CompilerUpdateAvailable,
+    string? CompilerVersion, string? CompilerLatestVersion, bool CompilerUpdateAvailable,
     bool CanSelfUpdate, DateTimeOffset? CheckedAt, string? Error, IReadOnlyList<ReleaseInfo> Releases);
 
 /// <summary>
@@ -23,19 +23,22 @@ internal sealed record UpdateStatus(
 /// </summary>
 internal sealed class UpdateService
 {
-    public const string Repo = "KMemphis/YotsubaShader";
+    public const string Repo = "KMemphis/Yotsuba-Shader-Hub";
     private const int Keep = 10;
+    private const string CompilerPackage = "YotsubaShader.Compiler.CLI";
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { WriteIndented = true };
 
     private readonly HttpClient _http;
     internal HttpClient Http => _http;
+    private readonly HttpClient _nuget;
     private readonly string _feed;
     private readonly string _stateFile;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private State _state;
     private string? _error;
     private (DateTimeOffset At, string? Version)? _compiler;
+    private (DateTimeOffset At, string? Version)? _compilerLatest;
 
     public UpdateService()
     {
@@ -49,6 +52,9 @@ internal sealed class UpdateService
         _http = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
         _http.DefaultRequestHeaders.UserAgent.ParseAdd($"YotsubaShaderHub/{HubVersion}");
         _http.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
+        // The compiler is a NuGet tool: its newest version comes from nuget.org, independently of Hub releases.
+        _nuget = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+        _nuget.DefaultRequestHeaders.UserAgent.ParseAdd($"YotsubaShaderHub/{HubVersion}");
         _state = Load();
     }
 
@@ -121,9 +127,10 @@ internal sealed class UpdateService
     {
         var latest = Latest();
         var compiler = await CompilerVersionAsync();
+        var compilerLatest = await CompilerLatestAsync();
         return new UpdateStatus(
             HubVersion, latest?.Version, latest is not null && IsNewer(latest.Version, HubVersion),
-            compiler, latest is not null && compiler is not null && IsNewer(latest.Version, compiler),
+            compiler, compilerLatest, compiler is not null && compilerLatest is not null && IsNewer(compilerLatest, compiler),
             canSelfUpdate, _state.CheckedAt, _error, _state.Releases);
     }
 
@@ -138,6 +145,34 @@ internal sealed class UpdateService
         var v = (await Probe.RunAsync()).CliVersion;
         _compiler = (DateTimeOffset.UtcNow, v);
         return v;
+    }
+
+    /// <summary>Newest stable version of the compiler on nuget.org; the Hub installs and updates it from there.</summary>
+    private async Task<string?> CompilerLatestAsync()
+    {
+        if (_compilerLatest is { } c && DateTimeOffset.UtcNow - c.At < TimeSpan.FromMinutes(5)) return c.Version;
+        try
+        {
+            var url = $"https://api.nuget.org/v3-flatcontainer/{CompilerPackage.ToLowerInvariant()}/index.json";
+            using var res = await _nuget.GetAsync(url);
+            if (!res.IsSuccessStatusCode) return _compilerLatest?.Version;
+            using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+            if (!doc.RootElement.TryGetProperty("versions", out var list)) return _compilerLatest?.Version;
+            var latest = list.EnumerateArray()
+                .Select(e => e.GetString())
+                .Where(v => v is not null && !v.Contains('-'))
+                .Select(v => (Text: v!, Version: Core(v!)))
+                .Where(v => v.Version is not null)
+                .OrderByDescending(v => v.Version)
+                .Select(v => v.Text)
+                .FirstOrDefault();
+            _compilerLatest = (DateTimeOffset.UtcNow, latest);
+            return latest;
+        }
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            return _compilerLatest?.Version;
+        }
     }
 
     private static List<ReleaseInfo> Parse(string json)

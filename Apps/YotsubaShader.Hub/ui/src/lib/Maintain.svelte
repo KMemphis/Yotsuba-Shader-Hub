@@ -15,7 +15,7 @@
 
   const nameOf = (id: string) => (id === 'cli' ? 'Compiler' : setup.components.find((c) => c.id === id)?.name ?? id);
   const stale = $derived(new Set(outdatedPlugins().map((p) => p.id)));
-  const latest = $derived(updates.status?.latestVersion);
+  const latest = $derived(updates.status?.compilerLatestVersion);
   const compilerOld = $derived(!!updates.status?.compilerUpdateAvailable);
   // Everything that is installed now: the compiler and the plugins that are on disk.
   const ids = $derived(['cli', ...setup.plugins.map((p) => p.id)]);

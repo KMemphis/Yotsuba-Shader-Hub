@@ -1,0 +1,10 @@
+<Project>
+  <PropertyGroup>
+    <Version>1.1.0</Version>
+    <Authors>YotsubaShader contributors</Authors>
+    <RepositoryUrl>https://github.com/KMemphis/Yotsuba-Shader-Hub</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageLicenseExpression>MS-PL</PackageLicenseExpression>
+    <PackageProjectUrl>https://yotsubashader.com</PackageProjectUrl>
+  </PropertyGroup>
+</Project>

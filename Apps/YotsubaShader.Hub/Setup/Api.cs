@@ -47,7 +47,7 @@ internal static class Api
         });
 
         api.MapGet("/license", () => Results.Text(
-            licensePath is not null && File.Exists(licensePath) ? File.ReadAllText(licensePath) : "See https://github.com/KMemphis/YotsubaShader/blob/main/LICENSE"));
+            licensePath is not null && File.Exists(licensePath) ? File.ReadAllText(licensePath) : "See https://github.com/KMemphis/Yotsuba-Shader-Hub/blob/main/LICENSE"));
 
         api.MapPost("/install", (InstallRequest r) =>
             string.IsNullOrWhiteSpace(r.Home) || !Path.IsPathRooted(r.Home)

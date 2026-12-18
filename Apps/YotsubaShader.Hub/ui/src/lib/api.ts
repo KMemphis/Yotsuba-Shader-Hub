@@ -80,7 +80,7 @@ export const forum = {
 export type Release = { tag: string; version: string; name: string; notes: string; publishedAt: string; url: string; prerelease: boolean };
 export type UpdateStatus = {
   hubVersion: string; latestVersion: string | null; hubUpdateAvailable: boolean;
-  compilerVersion: string | null; compilerUpdateAvailable: boolean;
+  compilerVersion: string | null; compilerLatestVersion: string | null; compilerUpdateAvailable: boolean;
   canSelfUpdate: boolean; checkedAt: string | null; error: string | null; releases: Release[];
 };
 
