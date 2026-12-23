@@ -2,55 +2,30 @@
 // struct (Time, Resolution, Mouse, Frame) and build their own positions from the vertex index, so one triangle
 // that covers the canvas is all that is needed.
 
-type Member = { name: string; size: number; offset: number };
-type Layout = { group: number; binding: number; size: number; members: Member[] };
+import {
+  readLayout, readResources, autoName, defaultValue, defaultImage, imageUrl, emptySettings,
+  type Layout, type Leaf, type Resource, type Settings, type SamplerSettings,
+} from './uniforms';
 
-const SIZES: Record<string, [size: number, align: number]> = {
-  f32: [4, 4], i32: [4, 4], u32: [4, 4],
-  'vec2<f32>': [8, 8], 'vec2<i32>': [8, 8], 'vec2<u32>': [8, 8],
-  'vec3<f32>': [12, 16], 'vec3<i32>': [12, 16], 'vec3<u32>': [12, 16],
-  'vec4<f32>': [16, 16], 'vec4<i32>': [16, 16], 'vec4<u32>': [16, 16],
-  'mat3x3<f32>': [48, 16], 'mat4x4<f32>': [64, 16],
-};
-const round = (n: number, a: number) => Math.ceil(n / a) * a;
+/** What the last shader that built declares; the inspector is drawn from it. */
+export type Declared = { leaves: Leaf[]; textures: string[]; samplers: string[] };
 
-/** Finds the uniform struct the shader reads and works out where each member sits (WGSL layout rules). */
-export function readLayout(wgsl: string): { layout: Layout | null; error?: string } {
-  const others = [...wgsl.matchAll(/@group\(\d+\)\s*@binding\(\d+\)\s*var(?:<(\w+)>)?\s+\w+\s*:\s*([^;]+);/g)];
-  const uniform = others.find((m) => m[1] === 'uniform');
-  const unsupported = others.find((m) => m[1] !== 'uniform' && m[1] !== undefined);
-  if (unsupported) return { layout: null, error: `The shader uses ${unsupported[2].trim()}, and textures or buffers are not available in the live preview yet.` };
-  if (!uniform) return { layout: null };
-
-  const decl = wgsl.match(/@group\((\d+)\)\s*@binding\((\d+)\)\s*var<uniform>\s+\w+\s*:\s*(\w+)\s*;/)!;
-  const body = wgsl.match(new RegExp(`struct\\s+${decl[3]}\\s*\\{([^}]*)\\}`))?.[1];
-  if (body === undefined) return { layout: null, error: `Could not find the struct ${decl[3]}.` };
-
-  const members: Member[] = [];
-  let offset = 0;
-  for (const field of body.split(',').map((f) => f.trim()).filter(Boolean)) {
-    const m = field.match(/^(?:@\w+(?:\([^)]*\))?\s*)*(\w+)\s*:\s*(.+)$/);
-    const spec = m && SIZES[m[2].replace(/\s+/g, '')];
-    if (!m || !spec) return { layout: null, error: `Unsupported uniform member: ${field}` };
-    offset = round(offset, spec[1]);
-    members.push({ name: m[1], size: spec[0], offset });
-    offset += spec[0];
-  }
-  return { layout: { group: +decl[1], binding: +decl[2], size: Math.max(16, round(offset, 16)), members } };
+/** Vertex inputs the shader reads from buffers: `@location(n) name: type`, as parameters or as members of a struct parameter. */
+export function readVertexInputs(wgsl: string, entry: string) {
+  const params = wgsl.match(new RegExp(`fn\\s+${entry}\\s*\\(([\\s\\S]*?)\\)\\s*->`))?.[1] ?? '';
+  let text = params;
+  for (const p of params.matchAll(/:\s*(\w+)\s*(?=,|$)/g))
+    text += ',' + (wgsl.match(new RegExp(`struct\\s+${p[1]}\\s*\\{([^}]*)\\}`))?.[1] ?? '');
+  return [...text.matchAll(/@location\((\d+)\)\s*(\w+)\s*:\s*(f32|vec([234])<f32>|vec([234])f)/g)]
+    .map((m) => ({ location: +m[1], name: m[2].toLowerCase(), size: +(m[4] ?? m[5] ?? 1) }));
 }
 
-/** Image for each texture a shader may declare, by variable name (the same pairing the site playground uses). */
-const TEXTURES: Record<string, string> = {
-  albedo: 'red-brick', height: 'red-brick-height', tiles: 'marble',
-};
-const textureFile = (name: string) => `/shaders/tex/${TEXTURES[name.toLowerCase()] ?? 'marble'}.webp`;
-
-/** Textures and samplers declared at module level: `var Name: texture_2d<f32>;` and `var Name: sampler;`. */
-function readResources(wgsl: string) {
-  const out: { group: number; binding: number; name: string; kind: 'texture' | 'sampler' }[] = [];
-  for (const m of wgsl.matchAll(/@group\((\d+)\)\s*@binding\((\d+)\)\s*var\s+(\w+)\s*:\s*(texture_2d<f32>|sampler)\s*;/g))
-    out.push({ group: +m[1], binding: +m[2], name: m[3], kind: m[4] === 'sampler' ? 'sampler' : 'texture' });
-  return out;
+/** One triangle that covers the canvas. Texture coordinates start at the bottom left, matching the flip done when drawing. */
+function vertexValues(name: string): number[][] {
+  if (name.includes('position')) return [[-1, -1, 0, 1], [3, -1, 0, 1], [-1, 3, 0, 1]];
+  if (name.includes('uv') || name.includes('texcoord')) return [[0, 1, 0, 1], [2, 1, 0, 1], [0, -1, 0, 1]];
+  if (name.includes('color')) return [[1, 1, 1, 1], [1, 1, 1, 1], [1, 1, 1, 1]];
+  return [[0, 0, 0, 1], [0, 0, 0, 1], [0, 0, 0, 1]];
 }
 
 const BLIT = `
@@ -69,9 +44,21 @@ export class ShaderRenderer {
   private bind: GPUBindGroup | null = null;
   private buffer: GPUBuffer | null = null;
   private layout: Layout | null = null;
+  private vertices: GPUBuffer[] = [];
   private group = 0;
+  private bindLayout: GPUBindGroupLayout | null = null;
+  private resources: Resource[] = [];
   private textures = new Map<string, GPUTextureView>();
-  private sampler!: GPUSampler;
+  private samplers = new Map<string, GPUSampler>();
+  /** What the inspector set. Read on every frame, so a change shows at once. */
+  settings: Settings = emptySettings();
+  declared: Declared = { leaves: [], textures: [], samplers: [] };
+  // The shader's clock, which the inspector can pause, move and speed up.
+  time = 0;
+  speed = 1;
+  paused = false;
+  /** The values of the last frame, so the inspector can show what the automatic ones are. */
+  current = new Map<string, number[]>();
   // The shaders are written with the origin at the bottom left (as in GL), but WebGPU puts it at the top left. They draw into
   // `scene` and a small pass copies it to the canvas upside down, which is the same as evaluating them with a flipped y.
   private scene: GPUTexture | null = null;
@@ -80,14 +67,13 @@ export class ShaderRenderer {
   private ctx: GPUCanvasContext;
   private format: GPUTextureFormat;
   private raf = 0;
-  private t0 = performance.now();
+  private last = performance.now();
   private frame = 0;
   private mouse = [0, 0, 0, 0];
   private observer: ResizeObserver;
 
   private constructor(private canvas: HTMLCanvasElement, private device: GPUDevice) {
     this.ctx = canvas.getContext('webgpu')!;
-    this.sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat' });
     this.format = navigator.gpu.getPreferredCanvasFormat();
     this.ctx.configure({ device, format: this.format, alphaMode: 'opaque' });
     this.blit = device.createRenderPipeline({
@@ -121,25 +107,63 @@ export class ShaderRenderer {
     if (this.canvas.width !== w || this.canvas.height !== h) { this.canvas.width = w; this.canvas.height = h; }
   }
 
-  /** Loads the image for a texture variable once; returns its view or why it could not load. */
-  private async texture(name: string): Promise<GPUTextureView | string> {
-    const key = textureFile(name);
-    const have = this.textures.get(key);
+  /** Loads an image once; returns its view or why it could not load. */
+  private async texture(url: string): Promise<GPUTextureView | string> {
+    const have = this.textures.get(url);
     if (have) return have;
     try {
-      const blob = await (await fetch(key)).blob();
-      const bitmap = await createImageBitmap(blob, { colorSpaceConversion: 'none' });
+      const blob = await (await fetch(url)).blob();
+      let bitmap = await createImageBitmap(blob, { colorSpaceConversion: 'none' });
+      const big = Math.max(bitmap.width, bitmap.height);
+      if (big > 2048)
+        bitmap = await createImageBitmap(blob, { colorSpaceConversion: 'none', resizeWidth: Math.max(1, Math.round((bitmap.width * 2048) / big)), resizeHeight: Math.max(1, Math.round((bitmap.height * 2048) / big)) });
       const tex = this.device.createTexture({
         size: [bitmap.width, bitmap.height], format: 'rgba8unorm',
         usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
       });
       this.device.queue.copyExternalImageToTexture({ source: bitmap }, { texture: tex }, [bitmap.width, bitmap.height]);
       const view = tex.createView();
-      this.textures.set(key, view);
+      this.textures.set(url, view);
       return view;
     } catch (e) {
-      return `Could not load the texture for ${name}: ${e instanceof Error ? e.message : e}`;
+      return `Could not load the image: ${e instanceof Error ? e.message : e}`;
     }
+  }
+
+  private sampler(o: SamplerSettings) {
+    const key = `${o.filter}|${o.wrap}`;
+    let sampler = this.samplers.get(key);
+    if (!sampler) {
+      sampler = this.device.createSampler({ magFilter: o.filter, minFilter: o.filter, mipmapFilter: o.filter, addressModeU: o.wrap, addressModeV: o.wrap });
+      this.samplers.set(key, sampler);
+    }
+    return sampler;
+  }
+
+  /** The bind group for the chosen images and samplers, or what is wrong with them. */
+  private async bindings(layout: Layout | null, resources: Resource[], bindLayout: GPUBindGroupLayout, buffer: GPUBuffer | null): Promise<GPUBindGroup | string> {
+    const entries: GPUBindGroupEntry[] = [];
+    if (layout && buffer) entries.push({ binding: layout.binding, resource: { buffer } });
+    for (const r of resources) {
+      if (r.kind === 'sampler') {
+        const chosen = this.settings.samplers[r.name] ?? { filter: 'linear', wrap: 'repeat' };
+        entries.push({ binding: r.binding, resource: this.sampler(chosen) });
+      } else {
+        const view = await this.texture(this.settings.images[r.name]?.url ?? imageUrl(defaultImage(r.name)));
+        if (typeof view === 'string') return view;
+        entries.push({ binding: r.binding, resource: view });
+      }
+    }
+    return this.device.createBindGroup({ layout: bindLayout, entries });
+  }
+
+  /** Applies a change of image or sampler to the running shader. */
+  async rebind(): Promise<string | null> {
+    if (!this.bindLayout) return null;
+    const bind = await this.bindings(this.layout, this.resources, this.bindLayout, this.buffer);
+    if (typeof bind === 'string') return bind;
+    this.bind = bind;
+    return null;
   }
 
   /** Builds the pipeline for a new WGSL module. Returns what is wrong with it, or null; the last good one keeps drawing. */
@@ -157,60 +181,96 @@ export class ShaderRenderer {
     const bad = info.messages.filter((m) => m.type === 'error');
     if (bad.length) { await d.popErrorScope(); return bad.map((m) => `${m.lineNum}:${m.linePos} ${m.message}`).join('\n'); }
 
+    const resources = readResources(wgsl);
+    const group = layout?.group ?? resources[0]?.group ?? 0;
+    if (resources.some((r) => r.group !== group)) { await d.popErrorScope(); return 'The live preview only supports one bind group.'; }
+    // Declared explicitly: a value or texture the shader does not read yet still has its place, so it can be declared first.
+    const visibility = GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT;
+    const bindLayout = layout || resources.length ? d.createBindGroupLayout({
+      entries: [
+        ...(layout ? [{ binding: layout.binding, visibility, buffer: {} }] : []),
+        ...resources.map((r) => (r.kind === 'sampler' ? { binding: r.binding, visibility, sampler: {} } : { binding: r.binding, visibility, texture: {} })),
+      ],
+    }) : null;
+
+    const inputs = readVertexInputs(wgsl, vs);
+    const vertices = inputs.map((input) => {
+      const data = new Float32Array(vertexValues(input.name).flatMap((v) => v.slice(0, input.size)));
+      const vb = d.createBuffer({ size: data.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+      d.queue.writeBuffer(vb, 0, data);
+      return vb;
+    });
+    const groups: GPUBindGroupLayout[] = [];
+    if (bindLayout) {
+      for (let i = 0; i < group; i++) groups.push(d.createBindGroupLayout({ entries: [] }));
+      groups.push(bindLayout);
+    }
     const pipeline = d.createRenderPipeline({
-      layout: 'auto',
-      vertex: { module, entryPoint: vs },
+      layout: d.createPipelineLayout({ bindGroupLayouts: groups }),
+      vertex: {
+        module, entryPoint: vs,
+        buffers: inputs.map((i) => ({
+          arrayStride: i.size * 4,
+          attributes: [{ shaderLocation: i.location, offset: 0, format: (i.size === 1 ? 'float32' : `float32x${i.size}`) as GPUVertexFormat }],
+        })),
+      },
       fragment: { module, entryPoint: fs, targets: [{ format: this.format }] },
       primitive: { topology: 'triangle-list' },
     });
-    let buffer: GPUBuffer | null = null, bind: GPUBindGroup | null = null;
-    const resources = readResources(wgsl);
-    if (layout || resources.length) {
-      const group = layout?.group ?? resources[0].group;
-      const entries: GPUBindGroupEntry[] = [];
-      if (layout) {
-        buffer = d.createBuffer({ size: layout.size, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-        entries.push({ binding: layout.binding, resource: { buffer } });
-      }
-      for (const r of resources) {
-        if (r.group !== group) { await d.popErrorScope(); return 'The live preview only supports one bind group.'; }
-        if (r.kind === 'sampler') entries.push({ binding: r.binding, resource: this.sampler });
-        else {
-          const view = await this.texture(r.name);
-          if (typeof view === 'string') { await d.popErrorScope(); return view; }
-          entries.push({ binding: r.binding, resource: view });
-        }
-      }
-      bind = d.createBindGroup({ layout: pipeline.getBindGroupLayout(group), entries });
-    }
+    const buffer = layout ? d.createBuffer({ size: layout.size, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }) : null;
+    const bind = bindLayout ? await this.bindings(layout, resources, bindLayout, buffer) : null;
     const failure = await d.popErrorScope();
-    if (failure) { buffer?.destroy(); return failure.message; }
+    if (failure || typeof bind === 'string') {
+      buffer?.destroy(); vertices.forEach((v) => v.destroy());
+      const message = failure?.message ?? (bind as string);
+      // The compiler packs `float[]` and `float2[]` tightly, which WebGPU does not allow in a uniform buffer.
+      return message.includes('stride multiple of 16')
+        ? `${message}\nIn the live preview, declare the array as a float4[] (or vec4[]) instead.` : message;
+    }
 
+    this.vertices.forEach((v) => v.destroy());
     this.buffer?.destroy();
-    Object.assign(this, { pipeline, bind, buffer, layout, group: layout?.group ?? resources[0]?.group ?? 0 });
-    if (!this.raf) this.loop();
+    Object.assign(this, { pipeline, bind, bindLayout, buffer, layout, resources, vertices, group });
+    this.declared = {
+      leaves: layout?.leaves ?? [],
+      textures: resources.filter((r) => r.kind === 'texture').map((r) => r.name),
+      samplers: resources.filter((r) => r.kind === 'sampler').map((r) => r.name),
+    };
+    if (!this.raf) { this.last = performance.now(); this.loop(); }
     return null;
   }
 
   private loop = () => {
     this.raf = requestAnimationFrame(this.loop);
-    if (!document.hidden) this.drawFrame((performance.now() - this.t0) / 1000);
+    const now = performance.now();
+    if (!this.paused) this.time += ((now - this.last) / 1000) * this.speed;
+    this.last = now;
+    if (!document.hidden) this.drawFrame(this.time);
   };
 
-  /** Draws one frame as if `time` seconds had passed. Also used to render still thumbnails. */
+  /** Draws one frame as if `time` seconds had passed. */
   drawFrame(time: number) {
     if (!this.pipeline) return;
     this.resize();
     const d = this.device;
     if (this.layout && this.buffer) {
-      const data = new ArrayBuffer(this.layout.size), f = new Float32Array(data), u = new Uint32Array(data);
-      for (const m of this.layout.members) {
-        const i = m.offset / 4;
-        switch (m.name.toLowerCase()) {
-          case 'time': f[i] = time; break;
-          case 'resolution': f[i] = this.canvas.width; f[i + 1] = this.canvas.height; if (m.size > 8) f[i + 2] = 1; break;
-          case 'mouse': for (let k = 0; k < Math.min(4, m.size / 4); k++) f[i + k] = this.mouse[k]; break;
-          case 'frame': u[i] = this.frame; break;
+      const data = new ArrayBuffer(this.layout.size);
+      const views = { f32: new Float32Array(data), i32: new Int32Array(data), u32: new Uint32Array(data) };
+      for (const leaf of this.layout.leaves) {
+        const auto = autoName(leaf);
+        let value: number[];
+        if (auto && !this.settings.manual.includes(leaf.path)) {
+          value = auto === 'time' ? [time] : auto === 'frame' ? [this.frame]
+            : auto === 'resolution' ? [this.canvas.width, this.canvas.height, 1] : this.mouse;
+        } else value = this.settings.values[leaf.path] ?? defaultValue(leaf);
+        this.current.set(leaf.path, value);
+        const t = leaf.type, at = leaf.offset / 4;
+        if (t.kind === 'mat') {
+          const stride = t.rows === 2 ? 2 : 4;
+          for (let c = 0; c < t.cols; c++) for (let r = 0; r < t.rows; r++) views.f32[at + c * stride + r] = value[c * t.rows + r] ?? 0;
+        } else {
+          const n = t.kind === 'vec' ? t.n : 1;
+          for (let i = 0; i < n; i++) views[t.comp][at + i] = value[i] ?? 0;
         }
       }
       d.queue.writeBuffer(this.buffer, 0, data);
@@ -230,6 +290,7 @@ export class ShaderRenderer {
     });
     pass.setPipeline(this.pipeline);
     if (this.bind) pass.setBindGroup(this.group, this.bind);
+    this.vertices.forEach((v, slot) => pass.setVertexBuffer(slot, v));
     pass.draw(3);
     pass.end();
     const out = enc.beginRenderPass({
@@ -242,12 +303,13 @@ export class ShaderRenderer {
     d.queue.submit([enc.finish()]);
   }
 
-  restart() { this.t0 = performance.now(); this.frame = 0; }
+  restart() { this.time = 0; this.frame = 0; }
 
   destroy() {
     cancelAnimationFrame(this.raf); this.raf = 0;
     this.observer.disconnect();
     this.buffer?.destroy();
+    this.vertices.forEach((v) => v.destroy());
     this.scene?.destroy();
     this.device.destroy();
   }

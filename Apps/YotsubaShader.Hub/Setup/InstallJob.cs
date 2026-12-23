@@ -27,6 +27,9 @@ internal sealed class InstallJob
 
     public bool Running { get; private set; }
 
+    /// <summary>Raised before "done" reaches the UI, so whatever the UI reads next is already fresh.</summary>
+    public event Action? Finished;
+
     public IReadOnlyList<InstallEvent> Snapshot(int from)
     {
         lock (_lock) return _events.Skip(from).ToList();
@@ -45,7 +48,10 @@ internal sealed class InstallJob
             Running = true;
             _events.Clear();
         }
-        _ = Task.Run(() => RunAsync(Catalog.Resolve(ids), home, repair));
+        var steps = Catalog.Resolve(ids);
+        // The first event names every step, so a progress bar knows the total from the start.
+        Emit("plan", null, string.Join(",", steps.Select(s => s.Id)));
+        _ = Task.Run(() => RunAsync(steps, home, repair));
         return true;
     }
 
@@ -93,8 +99,9 @@ internal sealed class InstallJob
         }
         finally
         {
-            Emit("done", null, failed ? "failed" : "ok");
+            Finished?.Invoke();
             lock (_lock) Running = false;
+            Emit("done", null, failed ? "failed" : "ok");
         }
     }
 
@@ -139,7 +146,7 @@ internal sealed class InstallJob
         p.StandardInput.Close();
         // The CLI times out its own downloads, so a step that prints nothing for this long is stuck: stop it and say so.
         var lastOutput = Environment.TickCount64;
-        void Pump(StreamReader r) { for (string? l; (l = r.ReadLine()) is not null;) { lastOutput = Environment.TickCount64; if (l.Length > 0) { Emit("log", step.Id, l); if (!l.StartsWith("Exited") && !System.Text.RegularExpressions.Regex.IsMatch(l, @"^\s+.+?:\s+\d+ % \(")) _lastLine = l; } } }
+        void Pump(StreamReader r) { for (string? l; (l = r.ReadLine()) is not null;) { lastOutput = Environment.TickCount64; if (l.Length > 0) { Emit("log", step.Id, l); if (!l.StartsWith("Exited") && !System.Text.RegularExpressions.Regex.IsMatch(l, @"^\s+.+?:\s+\d+\s?% \(")) _lastLine = l; } } }
         var pumps = Task.WhenAll(Task.Run(() => Pump(p.StandardOutput)), Task.Run(() => Pump(p.StandardError)));
         while (!pumps.IsCompleted)
         {

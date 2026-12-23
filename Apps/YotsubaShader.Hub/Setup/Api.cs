@@ -16,6 +16,7 @@ internal static class Api
     public static void Map(IEndpointRouteBuilder e, string token, string? licensePath, Updates.UpdateService updates, Updates.AppUpdater app, Forum.ForumSession forum)
     {
         var job = new InstallJob();
+        job.Finished += updates.Invalidate; // the compiler may have changed version
         var api = e.MapGroup("/api").AddEndpointFilter(async (ctx, next) =>
             ctx.HttpContext.Request.Query["t"] == token ? await next(ctx) : Results.Unauthorized());
 
@@ -53,6 +54,9 @@ internal static class Api
             string.IsNullOrWhiteSpace(r.Home) || !Path.IsPathRooted(r.Home)
                 ? Results.BadRequest("home must be an absolute path")
                 : job.TryStart(r.Ids, r.Home, r.Repair) ? Results.Accepted() : Results.Conflict("An installation is already running."));
+
+        // Lets a UI that was reloaded pick up an installation that is still running.
+        api.MapGet("/install/status", () => Results.Json(new { running = job.Running }));
 
         api.MapGet("/install/events", async (HttpContext ctx) =>
         {

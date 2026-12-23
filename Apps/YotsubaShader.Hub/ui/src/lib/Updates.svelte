@@ -3,7 +3,7 @@
   import { ago, shortDate } from './format';
   import { onMount } from 'svelte';
   import { updates, checkNow, refresh } from './updateState.svelte';
-  import { setup, refreshSetup, outdatedPlugins } from './setupState.svelte';
+  import { hubUpdate, confirmApply, run } from './hubUpdate.svelte';
   import Notes from './Notes.svelte';
 
   let { go }: { go: (view: 'install') => void } = $props();
@@ -13,38 +13,10 @@
 
   const s = $derived(updates.status);
   let error = $state<string | null>(null);
-  let applying = $state(false);
-  let downloading = $state(false);
-  let saved = $state<string | null>(null);
-  let modal = $state(false);
-  let modalError = $state<string | null>(null);
 
   const latest = $derived(s?.releases.find((r) => r.version === s?.latestVersion));
-  const stalePlugins = $derived(outdatedPlugins().length);
   const open = (url: string) => updatesApi.open(url).catch((e) => (error = (e as Error).message));
-
-  // Looks in the newest release for the installer of this system and architecture, saves it to Downloads and opens it.
-  async function download() {
-    downloading = true; error = null; saved = null;
-    try { saved = (await updatesApi.download()).path; }
-    catch (e) { error = (e as Error).message; }
-    finally { downloading = false; }
-  }
-
-  // Opens the confirmation modal with the current state of this computer before replacing the Hub.
-  function openApply() {
-    modalError = null; applying = false; modal = true;
-    void refreshSetup();
-  }
-
-  async function apply() {
-    applying = true; modalError = null;
-    try { await updatesApi.apply(); } // on success the app restarts and this modal goes away
-    catch (e) { modalError = (e as Error).message; applying = false; }
-  }
 </script>
-
-<svelte:window onkeydown={(e) => { if (e.key === 'Escape' && modal && !applying) modal = false; }} />
 
 <div class="page">
   <header>
@@ -67,13 +39,13 @@
           <span class="avail">{s.latestVersion} is available</span>
           <div class="row">
             {#if s.canSelfUpdate}
-              <button class="primary" onclick={openApply}>Update and restart</button>
+              <button class="primary" disabled={hubUpdate.running} onclick={confirmApply}>Update and restart</button>
             {:else}
-              <button class="primary" disabled={downloading} onclick={download}>{downloading ? 'Downloading…' : `Download ${s.latestVersion}`}</button>
+              <button class="primary" disabled={hubUpdate.running} onclick={() => run('download', s.latestVersion!)}>{`Download ${s.latestVersion}`}</button>
               <button class="ghost" onclick={() => open(latest.url)}>Release page</button>
             {/if}
           </div>
-          {#if saved}<small class="saved">Saved to {saved} and opened. Close the Hub and run it to update.</small>{/if}
+          {#if hubUpdate.saved}<small class="saved">Saved to {hubUpdate.saved} and opened. Close the Hub and run it to update.</small>{/if}
         {:else}<span class="ok">Up to date</span>{/if}
       </section>
 
@@ -111,42 +83,6 @@
   {/if}
 </div>
 
-{#if modal && s}
-  <div class="overlay">
-    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="update-title">
-      <h2 id="update-title">Update Yotsuba Shader Hub</h2>
-      <p class="modal-lead">The Hub will download version {s.latestVersion} and restart to finish the update. This is what is installed now:</p>
-      <div class="state">
-        <div class="state-row">
-          <span>Hub</span>
-          <b>{s.hubVersion} → {s.latestVersion}</b>
-        </div>
-        <div class="state-row">
-          <span>Compiler</span>
-          <b>
-            {s.compilerVersion ?? 'Not installed'}
-            {#if s.compilerVersion && s.compilerUpdateAvailable} · {s.compilerLatestVersion} available in Setup{/if}
-          </b>
-        </div>
-        <div class="state-row">
-          <span>Plugins</span>
-          <b>
-            {#if !setup.loaded}Loading…
-            {:else if setup.plugins.length === 0}None installed
-            {:else}{setup.plugins.length} installed{stalePlugins > 0 ? ` · ${stalePlugins} out of date` : ' · up to date'}{/if}
-          </b>
-        </div>
-      </div>
-      {#if modalError}<p class="warn">{modalError}</p>{/if}
-      {#if applying}<p class="progress"><i class="spinner"></i>Downloading and applying the update… The Hub will restart when it is ready.</p>{/if}
-      <div class="actions">
-        <button class="ghost" disabled={applying} onclick={() => (modal = false)}>Cancel</button>
-        <button class="primary" disabled={applying} onclick={apply}>{applying ? 'Updating…' : 'Update and restart'}</button>
-      </div>
-    </div>
-  </div>
-{/if}
-
 <style>
   .page { height: 100%; overflow: auto; padding: 48px 56px; }
   header { display: flex; justify-content: space-between; align-items: baseline; max-width: 760px; }
@@ -173,18 +109,4 @@
   button:disabled { opacity: .4; cursor: default; }
   .saved { display: block; margin-top: 10px; font-size: 12.5px; color: var(--muted, #8e8e93); overflow-wrap: anywhere; }
 
-  .overlay { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 24px; background: rgba(0, 0, 0, .42); }
-  .modal { width: min(460px, 100%); display: grid; gap: 14px; padding: 24px; border-radius: 18px; background: var(--bg); color: var(--text); box-shadow: 0 30px 80px -20px rgba(0, 0, 0, .55); }
-  .modal h2 { margin: 0; max-width: none; font-size: 20px; }
-  .modal-lead { margin: 0; font-size: 14px; line-height: 1.5; color: var(--muted); }
-  .state { display: grid; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
-  .state-row { display: flex; justify-content: space-between; gap: 14px; padding: 10px 14px; border-bottom: 1px solid var(--line); font-size: 13.5px; }
-  .state-row:last-child { border-bottom: 0; }
-  .state-row span { color: var(--muted); flex: none; }
-  .state-row b { font-weight: 600; text-align: right; }
-  .modal .warn { margin: 0; }
-  .progress { display: flex; align-items: center; gap: 10px; margin: 0; font-size: 13.5px; color: var(--muted); }
-  .spinner { width: 14px; height: 14px; flex: none; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
-  @keyframes spin { to { transform: rotate(360deg); } }
-  .actions { display: flex; justify-content: flex-end; gap: 10px; }
 </style>

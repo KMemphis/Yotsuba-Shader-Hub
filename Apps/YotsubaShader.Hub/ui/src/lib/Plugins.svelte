@@ -1,14 +1,14 @@
 <script lang="ts">
+  import { setup, refreshSetup } from './setupState.svelte';
+  import { install, start } from './installState.svelte';
   import { onMount } from 'svelte';
-  import { refreshSetup } from './setupState.svelte';
-  import { getState, getInstalledPlugins, startInstall, watchInstall, type Component, type Env, type InstalledPlugin } from './api';
 
-  let plugins = $state<Component[]>([]);
-  let env = $state<Env | null>(null);
-  let installed = $state<InstalledPlugin[]>([]);
-  let busy = $state<string | null>(null);
+  // Read from the shared state, so an update made anywhere in the Hub shows here at once.
+  const plugins = $derived(setup.components.filter((c) => c.kind === 'Plugin'));
+  const env = $derived(setup.env);
+  const installed = $derived(setup.plugins);
+  const busy = $derived(install.running);
   let error = $state<string | null>(null);
-  let progress = $state('');
   let copied = $state('');
   let tab = $state<Record<string, 'install' | 'add' | 'compile'>>({});
 
@@ -35,13 +35,7 @@
   const apiCommand = (id: string, t: 'compile' | 'add') =>
     t === 'add' ? `yotsuba add MyShader.csproj --target ${id}` : `yotsuba compile MyShader.csproj --target ${id} --output out`;
 
-  async function load() {
-    const s = await getState();
-    plugins = s.components.filter((c) => c.kind === 'Plugin');
-    env = s.env;
-    installed = await getInstalledPlugins();
-  }
-  onMount(load);
+  onMount(refreshSetup);
 
   const core = (v: string | null | undefined) => v?.split(/[-+]/)[0] ?? null;
   type Status = 'missing' | 'current' | 'outdated';
@@ -54,16 +48,10 @@
   const versionOf = (id: string) => installed.find((i) => i.id === id)?.version ?? null;
   const outdated = $derived(plugins.filter((p) => statusOf(p.id) === 'outdated'));
 
+  // Progress and logs are shown by the modal, which stays whatever tab is open.
   async function run(ids: string[]) {
     if (!env) return;
-    error = null; progress = 'Starting…'; busy = ids.length === 1 ? ids[0] : 'all';
-    const problem = await startInstall(ids, env.defaultHome);
-    if (problem) { error = problem; busy = null; return; }
-    const stop = watchInstall(async (e) => {
-      if (e.type === 'step-fail' && e.message) error = e.message;
-      if (e.type === 'log' && e.message && !e.message.startsWith('$')) progress = e.message.trim();
-      if (e.type === 'done') { stop(); busy = null; await load(); void refreshSetup(); }
-    });
+    error = await start('plugins', ids, env.defaultHome);
   }
 
   async function copy(text: string) {
@@ -93,7 +81,7 @@
         <b>{outdated.length === 1 ? `${plugins.find((p) => p.id === outdated[0].id)?.name} is out of date` : `${outdated.length} plugins are out of date`}</b>
         <small>They were built for an older compiler, so the effects they generate may be wrong or fail.</small>
       </div>
-      <button class="primary" disabled={busy !== null} onclick={() => run(outdated.map((p) => p.id))}>{busy === 'all' ? 'Updating…' : 'Update all'}</button>
+      <button class="primary" disabled={busy} onclick={() => run(outdated.map((p) => p.id))}>Update all</button>
     </div>
   {/if}
 
@@ -133,13 +121,11 @@
           <span>{copied === command(p.id, t) ? 'Copied' : 'Copy'}</span>
         </button>
 
-        <button class="action {st}" disabled={busy !== null || st === 'current'} onclick={() => run([p.id])}>
-          {#if busy === p.id || busy === 'all'}Working…
-          {:else if st === 'missing'}Install {p.name}
+        <button class="action {st}" disabled={busy || st === 'current'} onclick={() => run([p.id])}>
+          {#if st === 'missing'}Install {p.name}
           {:else if st === 'outdated'}Update {p.name}
           {:else}✓ Up to date{/if}
         </button>
-        {#if busy === p.id || busy === 'all'}<p class="prog">{progress}</p>{/if}
       </article>
     {/each}
   </section>
@@ -249,6 +235,5 @@
 
   .primary { border: 0; border-radius: 99px; padding: 8px 18px; font: inherit; font-size: 13px; font-weight: 600; background: #ff9f0a; color: #1c1c1e; cursor: pointer; }
   .primary:disabled { opacity: .55; }
-  .prog { margin: 8px 2px 0; font-size: 12px; color: var(--muted, #8e8e93); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .err { color: #ff453a; font-size: 13px; white-space: pre-wrap; max-width: 1100px; }
 </style>

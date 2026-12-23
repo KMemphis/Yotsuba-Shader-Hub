@@ -6,22 +6,35 @@
   import { StreamLanguage, syntaxHighlighting, HighlightStyle, bracketMatching, indentOnInput } from '@codemirror/language';
   import { csharp } from '@codemirror/legacy-modes/mode/clike';
   import { tags as t } from '@lezer/highlight';
-  import { compileShader } from './api';
-  import { ShaderRenderer } from './webgpu';
+  import { compileShader, compileProgress, type CompileProgress } from './api';
+  import ProgressBar from './ProgressBar.svelte';
+  import LogView from './LogView.svelte';
+  import { ShaderRenderer, type Declared } from './webgpu';
+  import { emptySettings, parseHints, type Settings } from './uniforms';
+  import Inspector from './Inspector.svelte';
 
   type Shader = { id: string; title: string; style: string; label: string; code: string };
   let { shader, back }: { shader: Shader; back: () => void } = $props();
 
   const es = false; // the Hub UI is English only
   const T = {
-    back: es ? 'Shaders' : 'Shaders', reset: es ? 'Restaurar' : 'Reset', restart: es ? 'Reiniciar tiempo' : 'Restart time',
+    back: es ? 'Shaders' : 'Shaders', reset: es ? 'Restaurar' : 'Reset',
     compiling: es ? 'Compilando…' : 'Compiling…', running: es ? 'En ejecución' : 'Running', error: es ? 'Error' : 'Error',
-    first: es ? 'Primera compilación: se descargan los paquetes, puede tardar un poco.' : 'First compile: packages are being downloaded, this can take a moment.',
+    downloading: 'Downloading NuGet packages', first: 'This happens once. The shader starts as soon as the download finishes.',
   };
 
   // The gallery remounts this view for each shader ({#key}), so the first values are the ones that matter.
   const key = untrack(() => `lab.code.${shader.id}`);
   const saved = (() => { try { return localStorage.getItem(key); } catch { return null; } })();
+  const settingsKey = untrack(() => `lab.settings.${shader.id}`);
+  const stored = (): Settings => {
+    try { return { ...emptySettings(), ...JSON.parse(localStorage.getItem(settingsKey) ?? '{}') }; } catch { return emptySettings(); }
+  };
+  let settings = $state<Settings>(stored());
+  let declared = $state<Declared | null>(null);
+  let hints = $state(untrack(() => parseHints(saved ?? shader.code)));
+  let clock = $state({ time: 0, speed: 1, paused: false });
+  let current = $state<Record<string, number[]>>({});
 
   let host: HTMLElement;
   let canvas: HTMLCanvasElement;
@@ -30,9 +43,23 @@
   let status = $state<'compiling' | 'ok' | 'error'>('compiling');
   let log = $state('');
   let gpuProblem = $state<string | null>(null);
-  let slow = $state(false);
+  let download = $state<CompileProgress | null>(null);
   let timer: ReturnType<typeof setTimeout>;
-  let dirty = false, busy = false, everCompiled = false;
+  let dirty = false, busy = false;
+
+  // While a compile runs, asks the Hub whether it is downloading packages, to show how far along it is.
+  function watchProgress() {
+    let on = true;
+    const tick = async () => {
+      const p = await compileProgress().catch(() => null);
+      if (!on) return;
+      if (p?.phase === 'download') download = p;
+      else if (p?.phase === 'compile') download = null;
+      setTimeout(tick, 300);
+    };
+    void tick();
+    return () => { on = false; download = null; };
+  }
 
   const highlight = HighlightStyle.define([
     { tag: [t.keyword, t.modifier, t.controlKeyword], color: 'light-dark(#a626a4, #c678dd)' },
@@ -70,25 +97,52 @@
         const code = view.state.doc.toString();
         try { localStorage.setItem(key, code); } catch { /* not persisted */ }
         status = 'compiling';
-        slow = false;
-        const wait = !everCompiled ? setTimeout(() => (slow = true), 6000) : undefined;
+        log = '';
+        const stopWatching = watchProgress();
         try {
           const r = await compileShader(code);
-          everCompiled = true;
           if (!r.ok || !r.wgsl) { status = 'error'; log = r.log; continue; }
           if (!renderer) { status = 'error'; log = gpuProblem ?? ''; continue; }
+          renderer.settings = $state.snapshot(settings);
           const problem = await renderer.setShader(r.wgsl);
+          if (!problem) { declared = renderer.declared; hints = parseHints(code); }
           status = problem ? 'error' : 'ok';
           log = problem ?? '';
         } catch (e) {
           status = 'error'; log = (e as Error).message;
-        } finally { clearTimeout(wait); slow = false; }
+        } finally { stopWatching(); }
       }
     } finally { busy = false; }
   }
 
+  // The renderer reads plain objects: it gets a copy on every change, and the copy is what is remembered.
+  function apply() {
+    const copy = $state.snapshot(settings);
+    if (renderer) renderer.settings = copy;
+    try { localStorage.setItem(settingsKey, JSON.stringify(copy)); }
+    catch {
+      // A large image of the person's own may not fit: keep everything else.
+      const images = Object.fromEntries(Object.entries(copy.images).filter(([, i]) => i.id !== 'file'));
+      try { localStorage.setItem(settingsKey, JSON.stringify({ ...copy, images })); } catch { /* not persisted */ }
+    }
+  }
+  async function rebind() {
+    apply();
+    const problem = await renderer?.rebind();
+    if (problem) { log = problem; status = 'error'; }
+  }
+  function transport(change: Partial<typeof clock>) {
+    if (!renderer) return;
+    Object.assign(renderer, change);
+    Object.assign(clock, change);
+  }
+
   function reset() {
-    try { localStorage.removeItem(key); } catch { /* nothing to remove */ }
+    try { localStorage.removeItem(key); localStorage.removeItem(settingsKey); } catch { /* nothing to remove */ }
+    settings = emptySettings();
+    apply();
+    void renderer?.rebind();
+    transport({ time: 0, speed: 1, paused: false });
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: shader.code } });
     renderer?.restart();
   }
@@ -111,7 +165,13 @@
       if (typeof r === 'string') gpuProblem = r; else renderer = r;
       pump();
     })();
-    return () => { clearTimeout(timer); view.destroy(); renderer?.destroy(); };
+    // The panel shows the clock and the automatic values a few times a second; the preview itself runs every frame.
+    const refresh = setInterval(() => {
+      if (!renderer) return;
+      clock.time = renderer.time;
+      current = Object.fromEntries(renderer.current);
+    }, 100);
+    return () => { clearInterval(refresh); clearTimeout(timer); view.destroy(); renderer?.destroy(); };
   });
 </script>
 
@@ -121,10 +181,9 @@
     <h2>{shader.title}</h2>
     <span class="chip">{shader.label}</span>
     <span class="grow"></span>
-    <button class="ghost" onclick={() => renderer?.restart()}>{T.restart}</button>
     <button class="ghost" onclick={reset}>{T.reset}</button>
     <span class="state" class:ok={status === 'ok'} class:bad={status === 'error'}>
-      {status === 'compiling' ? T.compiling : status === 'ok' ? T.running : T.error}
+      {status === 'compiling' ? (download ? 'Downloading…' : T.compiling) : status === 'ok' ? T.running : T.error}
     </span>
   </header>
 
@@ -134,9 +193,22 @@
       <div class="stage">
         <canvas bind:this={canvas}></canvas>
         {#if gpuProblem}<p class="over">{gpuProblem}</p>{/if}
+        {#if download}
+          <div class="download">
+            <div class="box">
+              <ProgressBar percent={download.percent} label={T.downloading} />
+              <LogView lines={download.log} height="130px" />
+              <p>{T.first}</p>
+            </div>
+          </div>
+        {/if}
       </div>
-      {#if slow}<p class="note">{T.first}</p>{/if}
       {#if log}<pre class="log">{log}</pre>{/if}
+      <div class="controls">
+        {#if declared}
+          <Inspector {declared} {hints} {settings} {clock} {current} onchange={apply} onbind={rebind} ontransport={transport} />
+        {/if}
+      </div>
     </div>
   </div>
 </div>
@@ -155,9 +227,12 @@
   .editor { min-height: 0; overflow: hidden; border-right: 1px solid var(--line); padding: 8px 0; }
   .editor :global(.cm-editor) { height: 100%; }
   .side { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
-  .stage { position: relative; flex: 1; min-height: 160px; background: #000; }
+  .stage { position: relative; flex: 1 1 55%; min-height: 200px; background: #000; }
+  .controls { flex: 1 1 45%; min-height: 0; overflow: auto; border-top: 1px solid var(--line); }
   canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
   .over { position: absolute; inset: 0; margin: 0; display: grid; place-items: center; padding: 24px; text-align: center; color: #fff; font-size: 14px; }
-  .note { margin: 0; padding: 8px 16px; font-size: 12.5px; color: var(--muted); border-top: 1px solid var(--line); }
-  .log { margin: 0; max-height: 38%; overflow: auto; padding: 12px 16px; border-top: 1px solid var(--line); font: 12px/1.5 ui-monospace, 'SF Mono', Menlo, monospace; color: #ff453a; white-space: pre-wrap; background: color-mix(in srgb, #ff453a 7%, transparent); }
+  .download { position: absolute; inset: 0; display: grid; place-items: center; padding: 20px; background: var(--bg); }
+  .download .box { width: min(440px, 100%); display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .download p { margin: 0; font-size: 12.5px; color: var(--muted); }
+  .log { margin: 0; flex: none; max-height: 24%; overflow: auto; padding: 12px 16px; border-top: 1px solid var(--line); font: 12px/1.5 ui-monospace, 'SF Mono', Menlo, monospace; color: #ff453a; white-space: pre-wrap; background: color-mix(in srgb, #ff453a 7%, transparent); }
 </style>

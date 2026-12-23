@@ -15,6 +15,9 @@ internal static partial class InstallerDownload
 
     public static string Rid => AppUpdater.Channel;
 
+    /// <summary>Download percentage of the installer in progress.</summary>
+    public static int Progress { get; private set; }
+
     private static string[] Extensions =>
         OperatingSystem.IsWindows() ? [".exe"] : OperatingSystem.IsMacOS() ? [".pkg", ".dmg"] : [".appimage"];
 
@@ -50,8 +53,19 @@ internal static partial class InstallerDownload
         {
             using var res = await http.GetAsync(asset.Url, HttpCompletionOption.ResponseHeadersRead, ct);
             if (!res.IsSuccessStatusCode) return (null, $"GitHub answered {(int)res.StatusCode} for the installer.");
+            Progress = 0;
             await using (var file = File.Create(temp))
-                await (await res.Content.ReadAsStreamAsync(ct)).CopyToAsync(file, ct);
+            await using (var body = await res.Content.ReadAsStreamAsync(ct))
+            {
+                var buffer = new byte[81920];
+                long total = 0;
+                for (int read; (read = await body.ReadAsync(buffer, ct)) > 0;)
+                {
+                    await file.WriteAsync(buffer.AsMemory(0, read), ct);
+                    total += read;
+                    Progress = (int)Math.Min(100, total * 100 / asset.Size);
+                }
+            }
             if (new FileInfo(temp).Length != asset.Size) { File.Delete(temp); return (null, "The download is incomplete. Try again."); }
             File.Move(temp, target, overwrite: true);
         }

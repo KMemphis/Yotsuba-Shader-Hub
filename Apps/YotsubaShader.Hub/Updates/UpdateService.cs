@@ -136,6 +136,9 @@ internal sealed class UpdateService
 
     public ReleaseInfo? LatestRelease() => Latest();
 
+    /// <summary>Forgets the cached compiler version; called when an installation ends.</summary>
+    public void Invalidate() => _compiler = null;
+
     private ReleaseInfo? Latest() =>
         _state.Releases.Where(r => !r.Prerelease).OrderByDescending(r => Core(r.Version)).FirstOrDefault();
 

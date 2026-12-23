@@ -1,15 +1,15 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { getState, type Env } from './api';
+  import { setup as shared, refreshSetup } from './setupState.svelte';
 
   let { setup }: { setup: () => void } = $props();
 
-  let env = $state<Env | null>(null);
+  const env = $derived(shared.env);
   let client = $state<'claude-code' | 'claude-desktop' | 'cursor' | 'vscode' | 'codex'>('claude-code');
   let fullPath = $state(true);
   let copied = $state('');
 
-  onMount(async () => { env = (await getState()).env; });
+  onMount(refreshSetup);
 
   const installed = $derived(!!env?.cliVersion);
   // Desktop apps often start with a short PATH that does not include ~/.dotnet/tools, so the full path is the safe default.

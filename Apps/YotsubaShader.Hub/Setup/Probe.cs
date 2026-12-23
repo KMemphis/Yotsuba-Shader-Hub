@@ -29,6 +29,18 @@ internal static class Probe
     public static string DefaultHome() =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".yotsuba");
 
+    /// <summary>
+    /// The version of the installed tool, read from its store folder. Cheap enough to ask before every compile, so an
+    /// update (from the Hub or a terminal) is noticed at once.
+    /// </summary>
+    public static string? InstalledCliVersion()
+    {
+        var store = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".dotnet", "tools", ".store",
+            Catalog.CliPackage.ToLowerInvariant());
+        if (!File.Exists(CliPath()) || !Directory.Exists(store)) return null;
+        return Directory.GetDirectories(store).Select(Path.GetFileName).OrderByDescending(v => v, StringComparer.Ordinal).FirstOrDefault();
+    }
+
     public static async Task<Environ> RunAsync()
     {
         var dotnet = FindDotnet();

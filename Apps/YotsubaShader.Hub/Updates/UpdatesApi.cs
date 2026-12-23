@@ -26,6 +26,8 @@ internal static class UpdatesApi
             return error is null ? Results.Ok(new { path }) : Results.Conflict(error);
         });
 
+        api.MapGet("/updates/progress", (bool installer) => Results.Json(new { percent = installer ? InstallerDownload.Progress : app.Progress }));
+
         api.MapPost("/updates/apply", async () =>
             await app.ApplyAsync() is { } error ? Results.Conflict(error) : Results.Accepted());
 

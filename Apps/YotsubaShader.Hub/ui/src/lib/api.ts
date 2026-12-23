@@ -3,7 +3,7 @@ export type Component = {
   group: string | null; locked: boolean; default: boolean;
 };
 export type Env = { dotnetPath: string | null; sdks: string[]; cliVersion: string | null; defaultHome: string; os: string; cliPath: string };
-export type InstallEvent = { type: 'step-start' | 'step-done' | 'step-fail' | 'log' | 'done'; step: string | null; message: string | null };
+export type InstallEvent = { type: 'plan' | 'step-start' | 'step-done' | 'step-fail' | 'log' | 'done'; step: string | null; message: string | null };
 
 const token = new URLSearchParams(location.search).get('t') ?? '';
 const url = (path: string) => `/api/${path}${path.includes('?') ? '&' : '?'}t=${token}`;
@@ -17,6 +17,8 @@ export async function startInstall(ids: string[], home: string, repair = false):
   const r = await fetch(url('install'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids, home, repair }) });
   return r.ok ? null : await r.text();
 }
+
+export const getInstallStatus = async (): Promise<boolean> => (await (await fetch(url('install/status'))).json()).running;
 
 export function watchInstall(onEvent: (e: InstallEvent) => void): () => void {
   const es = new EventSource(url('install/events'));
@@ -93,6 +95,7 @@ export const updatesApi = {
   status: () => call<UpdateStatus>('updates'),
   check: () => call<UpdateStatus>('updates/check', {}),
   apply: () => post('updates/apply'),
+  progress: async (installer: boolean) => (await call<{ percent: number }>(`updates/progress?installer=${installer}`, undefined, 'GET')).percent,
   download: () => call<{ path: string }>('updates/download', {}),
   open: (u: string) => post('open', { url: u }),
 };
@@ -100,3 +103,5 @@ export const updatesApi = {
 // ---- Shader gallery ----
 export type CompileResult = { ok: boolean; wgsl: string | null; log: string };
 export const compileShader = (code: string) => call<CompileResult>('shader/compile', { code });
+export type CompileProgress = { phase: 'idle' | 'download' | 'compile'; percent: number; log: string[] };
+export const compileProgress = () => call<CompileProgress>('shader/progress', undefined, 'GET');

@@ -1,48 +1,30 @@
 <script lang="ts">
-  import { setup, refreshSetup, outdatedPlugins, needsUpdate } from './setupState.svelte';
-  import { updates, refresh as refreshUpdates } from './updateState.svelte';
-  import { startInstall, watchInstall, type InstallEvent } from './api';
+  import { setup, outdatedPlugins, needsUpdate } from './setupState.svelte';
+  import { updates } from './updateState.svelte';
+  import { install, start } from './installState.svelte';
+  import ProgressBar from './ProgressBar.svelte';
+  import LogView from './LogView.svelte';
 
   type Mode = 'update' | 'repair';
   const mode = $derived<Mode>(needsUpdate() ? 'update' : 'repair');
 
-  let running = $state(false);
-  let ran = $state<Mode | null>(null);
-  let result = $state<'ok' | 'failed' | null>(null);
-  let status = $state<Record<string, 'running' | 'ok' | 'fail'>>({});
-  let log = $state<string[]>([]);
-  let logEl: HTMLElement | undefined = $state();
+  const mine = $derived(install.kind === 'maintain');
+  const running = $derived(mine && install.running);
+  const ran = $derived<Mode | null>(mine ? (install.repair ? 'repair' : 'update') : null);
+  const result = $derived(mine ? install.result : null);
+  let error = $state<string | null>(null);
 
   const nameOf = (id: string) => (id === 'cli' ? 'Compiler' : setup.components.find((c) => c.id === id)?.name ?? id);
+  const current = $derived(install.steps.find((s) => install.status[s] === 'running'));
   const stale = $derived(new Set(outdatedPlugins().map((p) => p.id)));
   const latest = $derived(updates.status?.compilerLatestVersion);
   const compilerOld = $derived(!!updates.status?.compilerUpdateAvailable);
   // Everything that is installed now: the compiler and the plugins that are on disk.
   const ids = $derived(['cli', ...setup.plugins.map((p) => p.id)]);
 
-  function onEvent(e: InstallEvent) {
-    if (e.type === 'step-start' && e.step) status[e.step] = 'running';
-    else if (e.type === 'step-done' && e.step) status[e.step] = 'ok';
-    else if (e.type === 'step-fail') {
-      if (e.step) status[e.step] = 'fail';
-      if (e.message) log.push(e.message);
-    } else if (e.type === 'log' && e.message) {
-      if (!/^\s+.+?:\s+\d+ % \(/.test(e.message)) log.push(e.message); // skip the per-10% download lines
-    } else if (e.type === 'done') {
-      result = e.message === 'ok' ? 'ok' : 'failed';
-      running = false;
-      void refreshUpdates();
-      void refreshSetup();
-    }
-    queueMicrotask(() => logEl?.scrollTo({ top: logEl.scrollHeight }));
-  }
-
   async function run() {
-    if (!setup.env || running) return;
-    ran = mode; status = {}; log = []; result = null; running = true;
-    const err = await startInstall(ids, setup.env.defaultHome, mode === 'repair');
-    if (err) { log = [err]; result = 'failed'; running = false; return; }
-    watchInstall(onEvent);
+    if (!setup.env || install.running) return;
+    error = await start('maintain', ids, setup.env.defaultHome, mode === 'repair');
   }
 </script>
 
@@ -81,14 +63,21 @@
       {/each}
     </div>
 
+    {#if error}<p class="warn">{error}</p>{/if}
     {#if ran}
+      <div class="bar-wrap">
+        <ProgressBar percent={install.percent} failed={result === 'failed'}
+          label={current ? nameOf(current) : running ? 'Starting…' : result === 'ok' ? 'Done' : 'Stopped'} />
+      </div>
       <ul class="progress">
-        {#each ids.filter((i) => status[i]) as id}
-          <li class={status[id]}><span class="ico">{status[id] === 'ok' ? '✓' : status[id] === 'fail' ? '✕' : ''}{#if status[id] === 'running'}<i class="spin"></i>{/if}</span>{nameOf(id)}</li>
+        {#each install.steps as id}
+          {#if install.status[id]}
+            <li class={install.status[id]}><span class="ico">{install.status[id] === 'ok' ? '✓' : install.status[id] === 'fail' ? '✕' : ''}{#if install.status[id] === 'running'}<i class="spin"></i>{/if}</span>{nameOf(id)}</li>
+          {/if}
         {/each}
       </ul>
       {#if result === 'failed'}<p class="warn">It did not finish. The failed step is marked above and the log below says why.</p>{/if}
-      <div class="log" bind:this={logEl}>{#each log as l}<div>{l}</div>{/each}</div>
+      <div class="bar-wrap"><LogView lines={install.log} /></div>
     {/if}
 
     <button class="primary" disabled={running || !setup.env?.dotnetPath} onclick={run}>
@@ -121,7 +110,7 @@
   .progress .fail .ico { color: #ff453a; }
   .spin { width: 14px; height: 14px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; display: block; animation: spin .8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
-  .log { max-height: 200px; overflow: auto; padding: 12px 14px; border-radius: var(--radius); background: color-mix(in srgb, var(--text) 5%, transparent); font: 12px/1.55 ui-monospace, Menlo, monospace; white-space: pre-wrap; margin-bottom: 18px; }
+  .bar-wrap { margin-bottom: 14px; }
   .warn { font-size: 14px; line-height: 1.45; padding: 12px 14px; border-radius: 10px; background: color-mix(in srgb, #ff9f0a 14%, transparent); }
   .primary { border: 0; border-radius: 99px; padding: 10px 26px; font: inherit; font-size: 14px; font-weight: 600; background: var(--accent); color: #fff; cursor: pointer; }
   .primary:disabled { opacity: .45; cursor: default; }

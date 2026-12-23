@@ -1,12 +1,15 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { refresh as refreshUpdates } from './updateState.svelte';
   import { refreshSetup } from './setupState.svelte';
-  import { getState, getLicense, startInstall, watchInstall, type Component, type Env, type InstallEvent } from './api';
+  import { install as job, start, clearInstall } from './installState.svelte';
+  import { getState, getLicense, type Component, type Env } from './api';
+  import ProgressBar from './ProgressBar.svelte';
+  import LogView from './LogView.svelte';
 
   const steps = ['Welcome', 'License', 'Components', 'Location', 'Summary', 'Installing', 'Finish'] as const;
 
-  let step = $state(0);
+  // Coming back to a setup that is running (or just ended) lands on its progress, not on the first page.
+  let step = $state(job.kind === 'wizard' ? (job.running ? 5 : 6) : 0);
   let components = $state<Component[]>([]);
   let env = $state<Env | null>(null);
   let license = $state('');
@@ -14,12 +17,6 @@
   let picked = $state<Record<string, boolean>>({});
   let home = $state('');
   let error = $state<string | null>(null);
-
-  let status = $state<Record<string, 'running' | 'ok' | 'fail'>>({});
-  type Line = { step: string | null; text: string; key?: string; pct?: number; detail?: string };
-  let log = $state<Line[]>([]);
-  let result = $state<'ok' | 'failed' | null>(null);
-  let logEl: HTMLElement | undefined = $state();
 
   onMount(async () => {
     const s = await getState();
@@ -51,53 +48,26 @@
   }
 
   const canNext = $derived(
-    step === 1 ? accepted : step === 3 ? home.trim().length > 0 : step === 5 ? result !== null : true,
+    step === 1 ? accepted : step === 3 ? home.trim().length > 0 : step === 5 ? job.result !== null : true,
   );
-
-  function onEvent(e: InstallEvent) {
-    if (e.type === 'step-start' && e.step) status[e.step] = 'running';
-    else if (e.type === 'step-done' && e.step) status[e.step] = 'ok';
-    else if (e.type === 'step-fail') {
-      if (e.step) status[e.step] = 'fail';
-      if (e.message) log.push({ step: e.step, text: e.message });
-    } else if (e.type === 'log' && e.message) addLog(e.step, e.message);
-    else if (e.type === 'done') {
-      result = e.message === 'ok' ? 'ok' : 'failed';
-      refreshUpdates(); // the compiler version shown in What's new and the banner
-      step = 6;
-    }
-    queueMicrotask(() => logEl?.scrollTo({ top: logEl.scrollHeight }));
-  }
-
-  // The CLI prints a line every 10% of every download. Fold them into one updating row per file.
-  function addLog(stepId: string | null, text: string) {
-    const m = text.match(/^\s+(.+?):\s+(\d+) % \((.*)\)$/);
-    if (!m) { log.push({ step: stepId, text }); return; }
-    const [, key, pct, detail] = m;
-    const line: Line = { step: stepId, text: key, key, pct: +pct, detail };
-    const at = log.findIndex((l) => l.key === key);
-    if (at >= 0) { log[at] = line; return; }
-    const header = log.findIndex((l) => l.text.startsWith(`Descargando ${key}`));
-    if (header >= 0) log.splice(header, 1);
-    log.push(line);
-  }
+  const result = $derived(job.result);
+  const current = $derived(job.steps.find((s) => job.status[s] === 'running'));
+  $effect(() => { if (step === 5 && job.result !== null) step = 6; });
 
   async function install() {
-    status = {}; log = []; result = null; error = null;
-    const err = await startInstall(chosen.map((c) => c.id), home.trim());
+    error = null;
+    const err = await start('wizard', chosen.map((c) => c.id), home.trim());
     if (err) { error = err; return; }
     step = 5;
-    watchInstall(onEvent);
+  }
+
+  function finish() {
+    if (result === 'ok') { clearInstall(); void refreshSetup(); }
+    else { clearInstall(); step = 0; }
   }
 
   function next() { if (step === 4) install(); else step += 1; }
 </script>
-
-{#snippet line(l: Line)}
-  {#if l.pct !== undefined}
-    <div class="dl"><span class="dn">{l.key}</span><span class="bar"><i style:width="{l.pct}%"></i></span><span class="dd">{l.pct === 100 ? l.detail?.replace(/^.* en /, 'in ') : l.detail}</span></div>
-  {:else}<div>{l.text}</div>{/if}
-{/snippet}
 
 <div class="wizard">
   <aside>
@@ -166,14 +136,13 @@
             {#if error}<p class="warn">{error}</p>{/if}
           {:else if step === 5}
             <h1>Installing</h1>
+            <div class="bar-wrap"><ProgressBar percent={job.percent} label={current ? nameOf(current) : 'Starting…'} /></div>
             <ul class="progress">
-              {#each components.filter((c) => status[c.id]) as c}
-                <li class={status[c.id]}><span class="ico">{status[c.id] === 'ok' ? '✓' : status[c.id] === 'fail' ? '✕' : ''}{#if status[c.id] === 'running'}<i class="spin"></i>{/if}</span>{c.name}</li>
+              {#each components.filter((c) => job.status[c.id]) as c}
+                <li class={job.status[c.id]}><span class="ico">{job.status[c.id] === 'ok' ? '✓' : job.status[c.id] === 'fail' ? '✕' : ''}{#if job.status[c.id] === 'running'}<i class="spin"></i>{/if}</span>{c.name}</li>
               {/each}
             </ul>
-            <div class="log" bind:this={logEl}>
-              {#each log as l}{@render line(l)}{/each}
-            </div>
+            <LogView lines={job.log} height="220px" />
           {:else}
             {#if result === 'ok'}
               <h1>All set</h1>
@@ -184,7 +153,7 @@
             {:else}
               <h1>Installation failed</h1>
               <p class="lead">The step that failed is marked in the log. Fix the cause and try again.</p>
-              <div class="log">{#each log.slice(-12) as l}{@render line(l)}{/each}</div>
+              <LogView lines={job.log} height="240px" />
             {/if}
           {/if}
         </div>
@@ -192,9 +161,9 @@
     </div>
 
     <footer>
-      <button class="ghost" disabled={step === 0 || step === 5 || (step === 6 && result === 'ok')} onclick={() => (step = step === 6 ? 4 : step - 1)}>Back</button>
+      <button class="ghost" disabled={step === 0 || step === 5 || (step === 6 && result === 'ok')} onclick={() => { if (step === 6) { clearInstall(); step = 4; } else step -= 1; }}>Back</button>
       {#if step === 6}
-        <button class="primary" onclick={() => (result === 'ok' ? refreshSetup() : (step = 0))}>{result === 'ok' ? 'Done' : 'Start over'}</button>
+        <button class="primary" onclick={finish}>{result === 'ok' ? 'Done' : 'Start over'}</button>
       {:else}
         <button class="primary" disabled={!canNext || step === 5 || (step === 0 && !env?.dotnetPath)} onclick={next}>{step === 4 ? 'Install' : 'Continue'}</button>
       {/if}
@@ -249,12 +218,7 @@
   .progress .fail .ico { color: #ff453a; }
   .spin { width: 14px; height: 14px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; display: block; animation: spin .8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
-  .log { height: 220px; overflow: auto; padding: 12px 14px; border-radius: var(--radius); background: color-mix(in srgb, var(--text) 5%, transparent); font: 12px/1.55 ui-monospace, Menlo, monospace; white-space: pre-wrap; }
-  .dl { display: grid; grid-template-columns: minmax(0, 1fr) 120px 150px; gap: 10px; align-items: center; margin: 3px 0; }
-  .dn { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .dd { color: var(--muted); text-align: right; white-space: nowrap; }
-  .bar { height: 4px; border-radius: 4px; background: var(--line); overflow: hidden; }
-  .bar i { display: block; height: 100%; background: var(--accent); transition: width .25s; }
+  .bar-wrap { margin-bottom: 18px; }
   footer { display: flex; justify-content: space-between; padding: 16px 56px 28px; border-top: 1px solid var(--line); }
   button { padding: 9px 22px; border-radius: 99px; border: 0; font-size: 14px; cursor: pointer; transition: opacity .15s, transform .1s; }
   button:active:not(:disabled) { transform: scale(.97); }
