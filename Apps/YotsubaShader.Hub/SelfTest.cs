@@ -36,6 +36,14 @@ internal static class SelfTest
         // The playground page asks for its Blazor backend under /playground-app/; without it the editor cannot compile.
         await Check("Playground page", $"http://127.0.0.1:{ports[2]}/playground/", b => b.Length > 0);
         await Check("Playground backend", $"http://127.0.0.1:{ports[2]}/playground-app/_framework/blazor.boot.json", b => b.Contains("resources"));
+        // The Shader Viewer compiles inside the Hub, with a native library that is different on every platform.
+        try
+        {
+            var (ok, detail) = await Viewer.PreviewCompiler.CheckAsync();
+            report.AppendLine($"{(ok ? "ok  " : "FAIL")} Shader Viewer compiler{(ok ? "" : ": " + detail)}");
+            failed |= !ok;
+        }
+        catch (Exception e) { report.AppendLine($"FAIL Shader Viewer compiler: {e.Message}"); failed = true; }
         if (content.License is null) { report.AppendLine("FAIL license file missing"); failed = true; }
 
         report.AppendLine(failed ? "RESULT failed" : "RESULT ok");

@@ -5,6 +5,7 @@
   import Home from './lib/Home.svelte';
   import ShaderLab from './lib/ShaderLab.svelte';
   import Plugins from './lib/Plugins.svelte';
+  import ShaderViewer from './viewer/ShaderViewer.svelte';
   import Mcp from './lib/Mcp.svelte';
   import Maintain from './lib/Maintain.svelte';
   import Modals from './lib/Modals.svelte';
@@ -12,13 +13,14 @@
   import { onMount } from 'svelte';
   import { setup, refreshSetup, isInstalled, needsUpdate } from './lib/setupState.svelte';
   import { updates, refresh, dismiss, bannerVisible } from './lib/updateState.svelte';
-  type View = 'home' | 'docs' | 'plugins' | 'mcp' | 'forum' | 'news' | 'install';
+  type View = 'home' | 'viewer' | 'docs' | 'plugins' | 'mcp' | 'forum' | 'news' | 'install';
 
   const q = new URLSearchParams(location.search);
   const docsPort = q.get('docs');
 
   const items: { id: View; label: string }[] = [
     { id: 'home', label: 'Home' },
+    { id: 'viewer', label: 'Shader Viewer' },
     { id: 'docs', label: 'Documentation' },
     { id: 'plugins', label: 'Plugins' },
     { id: 'mcp', label: 'MCP' },
@@ -38,6 +40,8 @@
   const wizard = $derived(install.kind === 'wizard' || (install.kind !== 'maintain' && !isInstalled()));
 
   let view = $state<View>('home');
+  // The Shader Viewer can take the whole window.
+  let wide = $state(false);
 
   // Opening a shader from Home shows the Hub's own editor and WebGPU preview in place of the gallery.
   type Open = { id: string; title: string; style: string; label: string; code: string };
@@ -59,7 +63,7 @@
   });
 </script>
 
-<div class="shell">
+<div class="shell" class:wide>
   <nav>
     <div class="brand"><img src="/icon.png" alt="" />Yotsuba Shader Hub</div>
     {#each items as it}
@@ -83,7 +87,9 @@
         <button class="x" aria-label="Dismiss" onclick={() => dismiss(updates.status!.latestVersion!)}>✕</button>
       </div>
     {/if}
-    {#if view === 'docs'}
+    {#if view === 'viewer'}
+      <ShaderViewer bind:wide />
+    {:else if view === 'docs'}
       <iframe title="Docs" src={`http://127.0.0.1:${docsPort}/`}></iframe>
     {:else if view === 'mcp'}
       <Mcp setup={() => (view = 'install')} />
@@ -108,6 +114,7 @@
 
 <style>
   .shell { display: grid; grid-template-columns: 232px 1fr; grid-template-rows: minmax(0, 1fr); height: 100%; }
+  .shell.wide { grid-template-columns: 1fr; } .shell.wide nav { display: none; }
   nav {
     display: flex; flex-direction: column; gap: 2px; padding: 44px 12px 12px;
     background: var(--panel); backdrop-filter: blur(30px); border-right: 1px solid var(--line);

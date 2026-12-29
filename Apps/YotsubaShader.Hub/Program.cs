@@ -39,9 +39,10 @@ void Serve(int port, string? root, string missing, Action<IApplicationBuilder>? 
 var forum = ForumSession.Create();
 var updates = new UpdateService();
 var appUpdater = new AppUpdater();
+var dialog = new YotsubaShader.Hub.Viewer.FileDialog();
 var token = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16));
 Serve(ports[0], content.Ui, ContentLocator.Missing("Hub UI", "npm run build (Apps/YotsubaShader.Hub/ui)"),
-    b => { b.UseRouting(); b.UseEndpoints(e => Api.Map(e, token, content.License, updates, appUpdater, forum)); });
+    b => { b.UseRouting(); b.UseEndpoints(e => Api.Map(e, token, content.License, updates, appUpdater, forum, dialog)); });
 // The narration audio (hundreds of MB) is left out of the bundle; when online, missing audio comes from the public site.
 Serve(ports[1], content.Docs, ContentLocator.Missing("Docs", "npm run build (Web/learn)"), b => b.Use(async (ctx, next) =>
 {
@@ -63,6 +64,14 @@ app.StartAsync().GetAwaiter().GetResult();
 if (args.Length >= 1 && args[0] == "--selftest")
     return SelfTest.RunAsync(ports, content, args.ElementAtOrDefault(1), app).GetAwaiter().GetResult();
 
+// `--serve`: development only. Serves the Hub without its window and prints the address, to open it in a browser.
+if (args.Contains("--serve"))
+{
+    Console.WriteLine($"http://127.0.0.1:{ports[0]}/?docs={ports[1]}&site={ports[2]}&t={token}");
+    app.WaitForShutdownAsync().GetAwaiter().GetResult();
+    return 0;
+}
+
 // WebView2 on Windows needs the window to be created and pumped on a single-threaded-apartment thread, so there it gets its own.
 // macOS is the opposite: AppKit only accepts the main menu from the process main thread (macOS 27 aborts otherwise), so on macOS
 // and Linux the window is shown right here, on the main thread, and nothing above may `await` before reaching it.
@@ -82,6 +91,7 @@ var window = new PhotinoWindow()
 if (!OperatingSystem.IsMacOS() && Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "icon.ico" : "icon.png") is { } iconFile && File.Exists(iconFile))
     window.SetIconFile(iconFile);
 window.RegisterWindowCreatedHandler((_, _) => MacDockIcon.Set(Path.Combine(AppContext.BaseDirectory, "icon.png")));
+dialog.Open = async (title, filter) => (await window.ShowOpenFileAsync(title, null, false, [filter])).FirstOrDefault();
 window.Load(url);
 // On macOS, UNUserNotificationCenter throws an Objective-C exception that kills the process unless the app runs from a
 // .app bundle (so not with `dotnet run`). In that case the in-app banner is the only notice.

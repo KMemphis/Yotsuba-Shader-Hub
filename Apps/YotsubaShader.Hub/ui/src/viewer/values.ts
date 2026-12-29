@@ -1,0 +1,159 @@
+import { invert, multiply, transpose, type Mat4, type Vec3 } from './math';
+import type { WType } from './wgsl';
+
+export type Hint = { min?: number; max?: number; step?: number; color?: boolean; default?: number[]; text?: string };
+/** One editable value: a scalar, vector or matrix somewhere inside a uniform buffer. */
+export type Leaf = { path: string; name: string; type: Exclude<WType, { kind: 'array' | 'struct' }>; offset: number; /** An effect control that goes from 0 to 1: it starts in the middle. */ control?: boolean };
+
+export type FrameInfo = {
+  time: number; delta: number; frame: number; width: number; height: number;
+  /** x, y, and where the button was last pressed; in pixels from the top left. */
+  mouse: [number, number, number, number];
+  model: Mat4; view: Mat4; projection: Mat4; eye: Vec3;
+};
+
+export function leavesOf(t: WType, path: string, name = path, offset = 0, out: Leaf[] = []): Leaf[] {
+  if (t.kind === 'struct') for (const m of t.members) leavesOf(m.type, path ? `${path}.${m.name}` : m.name, m.name, offset + m.offset, out);
+  else if (t.kind === 'array') for (let i = 0; i < Math.min(t.length ?? 0, 64); i++) leavesOf(t.of, `${path}[${i}]`, `${name}[${i}]`, offset + i * t.stride, out);
+  else out.push({ path, name, type: t, offset });
+  return out;
+}
+
+export type AutoId = 'time' | 'delta' | 'frame' | 'resolution' | 'texel' | 'aspect' | 'mouse' | 'mouse01' | 'model' | 'view' | 'projection'
+  | 'viewProjection' | 'modelView' | 'mvp' | 'inverseModel' | 'inverseView' | 'inverseProjection' | 'inverseViewProjection' | 'normal' | 'eye' | 'phase' | `clip${Row}` | `world${Row}`;
+type Row = 0 | 1 | 2 | 3;
+
+type Auto = { id: AutoId; label: string; fits: (t: Leaf['type']) => boolean; names: string[] };
+const number = (t: Leaf['type']) => t.kind === 'scalar', real = (t: Leaf['type']) => t.kind === 'scalar' && t.comp === 'f32';
+const vector = (min: number) => (t: Leaf['type']) => t.kind === 'vec' && t.n >= min;
+const matrix = (t: Leaf['type']) => t.kind === 'mat' && t.cols === 4 && t.rows === 4;
+
+const rows = (names: string[], i: number) => names.flatMap((n) => [`${n}${'xyzw'[i]}`, `${n}${i}`, `${n}row${i}`]);
+const row = (m: Mat4, i: number) => [m[i], m[i + 4], m[i + 8], m[i + 12]];
+
+/** Values the preview fills by itself, matched by name and type. Any of them can also be set by hand. */
+export const AUTO: Auto[] = [
+  { id: 'time', label: 'Time (seconds)', fits: real, names: ['time', 'globaltime', 'elapsedtime', 'totaltime', 'seconds'] },
+  { id: 'phase', label: 'Loop, 0 to 1 in 3 s', fits: real, names: ['phase', 'loop', 'cycle'] },
+  { id: 'delta', label: 'Frame duration', fits: real, names: ['deltatime', 'delta', 'dt', 'timedelta'] },
+  { id: 'frame', label: 'Frame number', fits: number, names: ['frame', 'framecount', 'frameindex', 'framenumber'] },
+  { id: 'aspect', label: 'Aspect ratio', fits: real, names: ['aspect', 'aspectratio'] },
+  { id: 'resolution', label: 'Resolution (pixels)', fits: vector(2), names: ['resolution', 'screensize', 'viewportsize', 'viewport', 'screenresolution', 'targetsize', 'rendersize'] },
+  { id: 'texel', label: 'Pixel size (1 / resolution)', fits: vector(2), names: ['texelsize', 'pixelsize', 'invresolution', 'inverseresolution', 'invscreensize'] },
+  { id: 'mouse', label: 'Mouse (pixels)', fits: vector(2), names: ['mouse', 'mouseposition', 'mousepos', 'cursor', 'pointer'] },
+  { id: 'mouse01', label: 'Mouse (0 to 1)', fits: vector(2), names: ['mouseuv', 'mousenormalized'] },
+  { id: 'eye', label: 'Camera position', fits: vector(3), names: ['cameraposition', 'camerapos', 'campos', 'eyeposition', 'eyepos', 'viewposition', 'viewpos', 'cameraworldposition'] },
+  { id: 'mvp', label: 'World × view × projection', fits: matrix, names: ['mvp', 'modelviewprojection', 'modelviewproj', 'worldviewprojection', 'worldviewproj', 'wvp', 'matrixtransform', 'transform'] },
+  { id: 'viewProjection', label: 'View × projection', fits: matrix, names: ['viewprojection', 'viewproj', 'vp', 'viewprojectionmatrix', 'viewprojmatrix', 'cameramatrix', 'camera'] },
+  { id: 'model', label: 'World (model)', fits: matrix, names: ['world', 'model', 'worldmatrix', 'modelmatrix', 'objecttoworld'] },
+  { id: 'view', label: 'View', fits: matrix, names: ['view', 'viewmatrix', 'worldtoview'] },
+  { id: 'projection', label: 'Projection', fits: matrix, names: ['projection', 'proj', 'projectionmatrix', 'projmatrix'] },
+  { id: 'modelView', label: 'World × view', fits: matrix, names: ['modelview', 'worldview', 'modelviewmatrix'] },
+  { id: 'normal', label: 'Normal matrix', fits: matrix, names: ['normalmatrix', 'worldinversetranspose', 'inversetransposeworld', 'normalworld'] },
+  { id: 'inverseModel', label: 'Inverse world', fits: matrix, names: ['inverseworld', 'worldinverse', 'inversemodel', 'worldtoobject', 'invworld'] },
+  { id: 'inverseView', label: 'Inverse view', fits: matrix, names: ['inverseview', 'viewinverse', 'invview', 'viewtoworld'] },
+  { id: 'inverseProjection', label: 'Inverse projection', fits: matrix, names: ['inverseprojection', 'projectioninverse', 'invprojection', 'invproj'] },
+  { id: 'inverseViewProjection', label: 'Inverse view × projection', fits: matrix, names: ['inverseviewprojection', 'viewprojectioninverse', 'invviewprojection', 'invviewproj', 'inverseviewproj'] },
+  // A matrix passed as four vectors, one per row: ClipX..ClipW, MvpRow0..MvpRow3, World0..World3.
+  ...([0, 1, 2, 3] as Row[]).flatMap((i): Auto[] => [
+    { id: `clip${i}`, label: `World × view × projection, row ${i + 1}`, fits: vector(4), names: rows(['clip', 'mvp', 'wvp', 'worldviewproj', 'worldviewprojection', 'modelviewprojection', 'viewproj', 'viewprojection'], i) },
+    { id: `world${i}`, label: `World, row ${i + 1}`, fits: vector(4), names: rows(['world', 'model', 'worldmatrix', 'modelmatrix'], i) },
+  ]),
+];
+
+/** iTime, u_Time, _Time and Time are the same name. */
+const plain = (name: string) => name.replace(/^(?:u_|g_|m_|_|[iu](?=[A-Z]))/, '').replace(/_/g, '').toLowerCase();
+
+export const autosFor = (leaf: Leaf) => AUTO.filter((a) => a.fits(leaf.type));
+export const autoOf = (leaf: Leaf): AutoId | null => autosFor(leaf).find((a) => a.names.includes(plain(leaf.name)))?.id ?? null;
+
+/** Where a value comes from until the person chooses: a range or a default in the code means it is set by hand, whatever its name. */
+export const naturalSource = (leaf: Leaf, hint?: Hint): AutoId | 'manual' =>
+  hint && (hint.default || hint.min !== undefined || hint.max !== undefined) ? 'manual' : autoOf(leaf) ?? 'manual';
+export const sourceOf = (leaf: Leaf, hint: Hint | undefined, s: { sources: Record<string, AutoId | 'manual'>; values: Record<string, number[]> }): AutoId | 'manual' =>
+  s.sources[leaf.path] ?? (s.values[leaf.path] ? 'manual' : naturalSource(leaf, hint));
+
+/** `bottomUp`: the OpenGL convention, where y grows upwards. */
+export function autoValue(id: AutoId, f: FrameInfo, bottomUp: boolean): number[] | Mat4 {
+  const y = (v: number) => (bottomUp ? f.height - v : v);
+  const viewProjection = () => multiply(f.projection, f.view);
+  if (id.startsWith('clip')) return row(multiply(viewProjection(), f.model), +id[4]);
+  if (id.startsWith('world')) return row(f.model, +id[5]);
+  switch (id as Exclude<AutoId, `clip${Row}` | `world${Row}`>) {
+    case 'phase': return [(f.time / 3) % 1];
+    case 'time': return [f.time];
+    case 'delta': return [f.delta];
+    case 'frame': return [f.frame];
+    case 'aspect': return [f.width / f.height];
+    case 'resolution': return [f.width, f.height, 1 / f.width, 1 / f.height];
+    case 'texel': return [1 / f.width, 1 / f.height, f.width, f.height];
+    case 'mouse': return [f.mouse[0], y(f.mouse[1]), f.mouse[2], y(f.mouse[3])];
+    case 'mouse01': return [f.mouse[0] / f.width, y(f.mouse[1]) / f.height, f.mouse[2] / f.width, y(f.mouse[3]) / f.height];
+    case 'eye': return [...f.eye, 1];
+    case 'model': return f.model;
+    case 'view': return f.view;
+    case 'projection': return f.projection;
+    case 'viewProjection': return viewProjection();
+    case 'modelView': return multiply(f.view, f.model);
+    case 'mvp': return multiply(viewProjection(), f.model);
+    case 'normal': return transpose(invert(f.model));
+    case 'inverseModel': return invert(f.model);
+    case 'inverseView': return invert(f.view);
+    case 'inverseProjection': return invert(f.projection);
+    case 'inverseViewProjection': return invert(viewProjection());
+  }
+}
+
+/** Color0..Color4 are the steps of a ramp, from dark to light; all white would hide the effect. */
+const RAMP = [[0.02, 0.03, 0.12, 1], [0.05, 0.18, 0.5, 1], [0.1, 0.5, 0.9, 1], [0.45, 0.85, 1, 1], [0.95, 1, 1, 1]];
+
+const COLOR = /colou?r|tint|albedo|diffuse/i, DIRECTION = /direction|lightdir|sundir/i;
+const ONE = /scale|intensity|speed|strength|amount|size|zoom|mix|opacity|alpha|brightness|power|exposure|radius|contrast|saturation/i;
+
+export const isColor = (leaf: Leaf, hint?: Hint) =>
+  leaf.type.kind === 'vec' && leaf.type.n >= 3 && leaf.type.comp === 'f32' && (!!hint?.color || COLOR.test(leaf.name));
+
+export const count = (t: Leaf['type']) => (t.kind === 'mat' ? t.cols * t.rows : t.kind === 'vec' ? t.n : 1);
+
+/** What a value holds before anyone touches it. */
+export function defaultValue(leaf: Leaf, hint?: Hint): number[] {
+  const t = leaf.type, n = count(t);
+  if (hint?.default) return Array.from({ length: n }, (_, i) => hint.default![Math.min(i, hint.default!.length - 1)]);
+  if (t.kind === 'mat') return Array.from({ length: n }, (_, i) => (Math.floor(i / t.rows) === i % t.rows ? 1 : 0));
+  if (t.kind === 'vec' && t.n >= 3 && DIRECTION.test(leaf.name)) return [0.5, 0.8, 0.6, 0].slice(0, n);
+  const step = isColor(leaf, hint) && leaf.name.match(/(\d)\]?$/);
+  if (step) return RAMP[Math.min(+step[1], 4)].slice(0, n);
+  if (isColor(leaf, hint)) return Array(n).fill(1);
+  if (hint?.min !== undefined && hint.max !== undefined) {
+    const middle = (hint.min + hint.max) / 2;
+    return Array(n).fill(t.comp !== 'f32' ? Math.round(middle) : hint.min <= 1 && hint.max >= 1 ? 1 : middle);
+  }
+  return Array(n).fill(t.comp === 'f32' && ONE.test(leaf.name) ? 1 : leaf.control ? 0.5 : 0);
+}
+
+export function write(view: DataView, leaf: Leaf, v: ArrayLike<number>) {
+  const t = leaf.type;
+  if (t.kind === 'mat') {
+    const stride = t.rows === 2 ? 8 : 16;
+    for (let c = 0; c < t.cols; c++) for (let r = 0; r < t.rows; r++) view.setFloat32(leaf.offset + c * stride + r * 4, v[c * t.rows + r] ?? 0, true);
+    return;
+  }
+  for (let i = 0; i < count(t); i++) {
+    const at = leaf.offset + i * 4, x = v[i] ?? 0;
+    if (t.comp === 'f32') view.setFloat32(at, x, true); else if (t.comp === 'i32') view.setInt32(at, x, true); else view.setUint32(at, Math.max(0, x), true);
+  }
+}
+
+/**
+ * Whether the shader multiplies row vectors, mul(v, M), as XNA and MonoGame do. It looks at the side where the
+ * matrices of the camera appear in the products.
+ */
+export function usesRowVectors(code: string, matrices: string[]): boolean {
+  let left = 0, right = 0;
+  for (const name of matrices)
+    for (const m of code.matchAll(new RegExp(`let (\\w+) = [\\w.]*\\b${name}_?;`, 'g'))) {
+      if (new RegExp(`\\(${m[1]} \\*`).test(code)) left++;
+      if (new RegExp(`\\* ${m[1]}\\)`).test(code)) right++;
+    }
+  return right > 0 && left === 0;
+}

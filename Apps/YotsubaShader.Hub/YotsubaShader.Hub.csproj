@@ -11,6 +11,10 @@
     <AssemblyName>YotsubaShaderHub</AssemblyName>
     <IsPackable>false</IsPackable>
     <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- The Shader Viewer: the compiler as a library, and the calls to its native naga library. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <YotsubaVersion>1.1.3</YotsubaVersion>
   </PropertyGroup>
 
   <ItemGroup>
@@ -25,5 +29,37 @@
     <PackageReference Include="Photino.NET" Version="4.*" />
     <PackageReference Include="Velopack" Version="1.2.161" />
   </ItemGroup>
+
+  <!-- Shader Viewer. The syntax packages are for files whose project cannot be loaded. -->
+  <ItemGroup>
+    <PackageReference Include="YotsubaShader.Compiler.Library" Version="$(YotsubaVersion)" />
+    <PackageReference Include="YotsubaShader.Language" Version="$(YotsubaVersion)" />
+    <PackageReference Include="YotsubaShader.HlslSyntax" Version="$(YotsubaVersion)" />
+    <PackageReference Include="YotsubaShader.GlslSyntax" Version="$(YotsubaVersion)" />
+    <PackageReference Include="YotsubaShader.MslSyntax" Version="$(YotsubaVersion)" />
+    <PackageReference Include="YotsubaShader.SpirvSyntax" Version="$(YotsubaVersion)" />
+    <PackageReference Include="YotsubaShader.WgslSyntax" Version="$(YotsubaVersion)" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Workspaces" Version="5.0.0" />
+    <PackageReference Include="Microsoft.CodeAnalysis.Workspaces.MSBuild" Version="5.0.0" />
+    <PackageReference Include="SharpGLTF.Core" Version="1.0.7" />
+    <!-- The compiler library brings MonoGame, but the Hub opens no game window and plays no sound. -->
+    <PackageReference Include="MonoGame.Library.SDL" Version="2.32.10.2" ExcludeAssets="all" PrivateAssets="all" />
+    <PackageReference Include="MonoGame.Library.OpenAL" Version="1.24.3.4" ExcludeAssets="all" PrivateAssets="all" />
+    <!-- SPIR-V to WGSL: the native library of the yotsuba CLI, taken from its package. -->
+    <PackageDownload Include="YotsubaShader.Compiler.CLI" Version="[$(YotsubaVersion)]" />
+  </ItemGroup>
+
+  <Target Name="IncludeNaga" BeforeTargets="AssignTargetPaths" DependsOnTargets="ResolvePackageAssets">
+    <PropertyGroup>
+      <NagaRoot>$(NuGetPackageRoot)yotsubashader.compiler.cli/$(YotsubaVersion)/tools/net10.0/any/runtimes/</NagaRoot>
+    </PropertyGroup>
+    <ItemGroup>
+      <NagaAny Include="$(NagaRoot)**/*yotsuba_naga.*" />
+      <!-- A build for one system only carries its own. -->
+      <NagaFile Include="@(NagaAny)" Path="%(RecursiveDir)%(Filename)%(Extension)" Condition="'$(RuntimeIdentifier)' == '' or $([System.String]::Copy('%(RecursiveDir)').StartsWith('$(RuntimeIdentifier)'))" />
+      <None Include="@(NagaFile)" Link="runtimes/%(NagaFile.Path)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+    <Error Condition="'@(NagaFile)' == ''" Text="The naga library was not found in $(NagaRoot)" />
+  </Target>
 
 </Project>

@@ -36,6 +36,17 @@ Community__Mode=dev ASPNETCORE_URLS=http://127.0.0.1:5080 dotnet run --project A
 YOTSUBA_COMMUNITY_URL=http://127.0.0.1:5080 dotnet run --project Apps/YotsubaShader.Hub
 ```
 
+## Shader Viewer
+
+Abre un `.csproj`, lista sus shaders (clases con un método `[ShaderStage]`) y los ejecuta con WebGPU. No tiene editor: vigila los archivos y vuelve a compilar al guardar desde cualquier editor. Los proyectos abiertos, los valores, los passes y las miniaturas se guardan en la carpeta de datos del Hub (`viewer/`), nunca en el proyecto.
+
+- `Apps/YotsubaShader.Hub/Viewer/`: carga el proyecto con Roslyn, compila con `YotsubaShader.Compiler.Library` y pasa de SPIR-V a WGSL con la librería nativa del paquete `YotsubaShader.Compiler.CLI`. La versión de los tres está en `YotsubaVersion`, en `YotsubaShader.Hub.csproj`.
+- `Apps/YotsubaShader.Hub/ui/src/viewer/`: la pantalla y el dibujo.
+
+Un comentario junto al uniform define su control: `public float Glow; // ui: 0..2 step 0.01 default 0.5` o `// ui: color`.
+
+Para verlo en un navegador durante el desarrollo, `dotnet run --project Apps/YotsubaShader.Hub -- --serve` sirve el Hub sin ventana y escribe su dirección.
+
 ## Contenido offline
 
 El sitio con el playground referencia los proyectos del compilador que están junto a `Web/`, así que para construir el contenido completo se clona el repositorio del compilador dentro de `compiler/` (ignorado por git) y `YotsubaShader-Web` dentro de `compiler/Web`:
