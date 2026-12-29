@@ -30,6 +30,19 @@
     try { const a = await pickFile('model'); if (a) viewer.useModel(pass, a); }
     catch (e) { failed = (e as Error).message; }
   }
+  /** The models used before and, if it is not one of them, the one this shader has. */
+  const models = $derived(settings.model && !viewer.models.some((m) => m.id === settings.model!.id) ? [{ ...settings.model, folder: '' }, ...viewer.models] : viewer.models);
+  const shapeNow = $derived(plan?.geometry === 'model' && settings.model ? `model:${settings.model.id}` : plan?.geometry);
+  async function chooseShape(e: Event & { currentTarget: HTMLSelectElement }) {
+    const v = e.currentTarget.value;
+    // The list goes on showing what is on screen until the model is ready, or if it cannot be used.
+    e.currentTarget.value = shapeNow ?? '';
+    failed = '';
+    if (v === 'pick') return chooseModel();
+    const m = v.startsWith('model:') && models.find((x) => `model:${x.id}` === v);
+    if (!m) { edit((s) => { s.geometry = v as Geometry; }); return; }
+    try { failed = (await viewer.useRecentModel(pass, m)) ?? ''; } catch (x) { failed = (x as Error).message; }
+  }
   async function chooseImage(name: string, file?: File) {
     failed = '';
     try {
@@ -40,12 +53,14 @@
   const encode = (t: TextureSource) => (t.kind === 'pass' ? `pass:${t.key}:${t.target ?? 0}` : t.kind === 'builtin' ? `builtin:${t.id}` : t.kind === 'model' ? `model:${t.channel}` : t.kind);
   function chooseTexture(name: string, value: string) {
     if (value === 'pick') { void chooseImage(name); return; }
+    if (value === 'camera') void viewer.openCamera();
     edit((s) => {
       const [kind, id, target] = value.split(':'), flip = s.textures[name]?.flip, base = flip === undefined ? {} : { flip };
       if (kind === 'auto') delete s.textures[name];
       else if (kind === 'previous') s.textures[name] = { kind, ...base };
       else if (kind === 'pass') s.textures[name] = { kind, key: id, target: +target, ...base };
       else if (kind === 'model') s.textures[name] = { kind, channel: id, ...base };
+      else if (kind === 'environment' || kind === 'music' || kind === 'camera') s.textures[name] = { kind, ...base };
       else if (kind === 'builtin') s.textures[name] = { kind, id, ...base };
     });
   }
@@ -62,15 +77,19 @@
     <section data-name="Model">
       <h3>Model</h3>
       <div class="row"><label for="geometry">Shape</label>
-        <select id="geometry" class="wide" value={plan.geometry} onchange={(e) => { const v = e.currentTarget.value as Geometry; if (v === 'model' && !settings.model) { e.currentTarget.value = plan.geometry; void chooseModel(); } else edit((s) => { s.geometry = v; }); }}>
-          {#each SHAPES as s}<option value={s.id}>{s.label}</option>{/each}
-          <option value="model">{settings.model?.name ?? '3D model from a file'}</option>
+        <select id="geometry" class="wide" value={shapeNow} onchange={chooseShape}>
+          <optgroup label="Shapes">{#each SHAPES as s}<option value={s.id}>{s.label}</option>{/each}</optgroup>
+          {#if models.length}<optgroup label="Your 3D models">{#each models as m (m.id)}<option value={`model:${m.id}`}>{m.name}{m.folder && models.some((x) => x !== m && x.name === m.name) ? ` · ${m.folder}` : ''}</option>{/each}</optgroup>{/if}
+          <option value="pick">3D model from a file…</option>
         </select>
       </div>
       <button class="file" onclick={chooseModel}>{settings.model ? 'Choose another 3D model' : 'Choose a 3D model'}</button>
       {#if model.loading}<p class="hint">Reading {settings.model?.name}</p>{/if}
       {#if model.error}<p class="hint bad">{model.error}</p>{/if}
-      {#if mesh}<p class="hint">{mesh.vertices.toLocaleString('en')} vertices, {(mesh.indices.length / 3).toLocaleString('en')} triangles{#if mesh.materials.length}, {mesh.materials.length} materials{/if}</p>{/if}
+      {#if mesh}<p class="hint">{mesh.vertices.toLocaleString('en')} vertices, {(mesh.indices.length / 3).toLocaleString('en')} triangles{#if mesh.materials.length}, {mesh.materials.length} materials{/if}{#if mesh.rig}, {mesh.rig.clips.length} {mesh.rig.clips.length === 1 ? 'animation' : 'animations'}{/if}</p>{/if}
+      {#each plan.bones as b}
+        <p class="hint">{b.label} receives the matrices of the bones, so this shader moves the vertices itself.{#if mesh?.rig && b.length && mesh.rig.palette.length > b.length} <span class="bad">The model needs {mesh.rig.palette.length} and {b.label} has {b.length}.</span>{/if}</p>
+      {/each}
       {#if plan.inputs.length}
         <h4>Vertex inputs</h4>
         {#each plan.inputs as i (i.param.name)}
@@ -92,7 +111,7 @@
     <section data-name="Uniforms" class="uniform-column" class:double={leaves.length > 8}>
       <h3>Uniforms</h3>
       <div class="uniforms">
-      {#each [...plan.leaves] as [name, list] (name)}{#each list as l (l.path)}<Control leaf={l} hint={plan.item.hints[l.name]} unused={!plan.item.module.entries.some((e) => e.uses.has(name))} {settings} {edit} />{/each}{/each}
+      {#each [...plan.leaves] as [name, list] (name)}{#each list as l (l.path)}<Control {pass} leaf={l} hint={plan.item.hints[l.name]} unused={!plan.item.module.entries.some((e) => e.uses.has(name))} {settings} {edit} />{/each}{/each}
       </div>
       {#if hasMatrix}
         <label class="check"><input type="checkbox" checked={plan.rowVectors} onchange={(e) => { const v = e.currentTarget.checked; edit((s) => { s.rowVectors = v; }); }} /> Transpose the matrices, for shaders that write mul(vector, matrix)</label>
@@ -107,7 +126,7 @@
         {@const t = plan.textures.get(g.name)!}
         <div class="texture" role="group" aria-label={g.label} ondragover={(e) => e.preventDefault()} ondrop={(e) => { e.preventDefault(); const f = e.dataTransfer?.files[0]; if (f) void chooseImage(g.label, f); }}>
           <button class="swatch" title="Choose an image" aria-label="Choose an image for {g.label}" onclick={() => chooseImage(g.label)}>
-            {#if t.kind === 'asset'}<img src={assetUrl(t.asset.id)} alt="" />{:else if t.kind === 'builtin' && /marble|brick/.test(t.id)}<img src={`/shaders/tex/${t.id}.webp`} alt="" />{:else if t.kind === 'previous' || t.kind === 'pass'}<span>pass</span>{:else}<span>{t.kind === 'model' ? 'model' : t.id}</span>{/if}
+            {#if t.kind === 'asset'}<img src={assetUrl(t.asset.id)} alt="" />{:else if t.kind === 'builtin' && /marble|brick/.test(t.id)}<img src={`/shaders/tex/${t.id}.webp`} alt="" />{:else if t.kind === 'previous' || t.kind === 'pass'}<span>pass</span>{:else}<span>{t.kind === 'builtin' ? t.id : t.kind === 'environment' ? 'HDRI' : t.kind}</span>{/if}
           </button>
           <div class="what">
             <label for={`tex-${g.name}`}>{g.label}</label>
@@ -119,11 +138,13 @@
                 {#each viewer.passes as p, i (p.key)}{#each { length: Math.max(1, viewer.plans.find((x) => x.item.key === p.key)?.fragment?.outputs.length ?? 1) } as _, n}
                   <option value={`pass:${p.key}:${n}`}>{i + 1}. {viewer.title(p.id)}{n ? `, output ${n + 1}` : ''}{viewer.passes.findIndex((x) => x.key === pass.key) <= i ? ' (previous frame)' : ''}</option>{/each}{/each}</optgroup>
               {#if channels.length || t.kind === 'model'}<optgroup label="From the model">{#each new Set([...channels, ...(t.kind === 'model' ? [t.channel] : [])]) as c}<option value={`model:${c}`}>{c}</option>{/each}</optgroup>{/if}
+              <optgroup label="Live">{#if viewer.environment || t.kind === 'environment'}<option value="environment">Environment (HDRI)</option>{/if}<option value="music">Music, frequencies and wave</option><option value="camera">Webcam</option></optgroup>
               <optgroup label="Included">{#each BUILTIN as b}<option value={`builtin:${b.id}`}>{b.label}</option>{/each}</optgroup>
             </select>
             <label class="check"><input type="checkbox" checked={t.flip ?? ((t.kind === 'pass' || t.kind === 'previous') && plan.convention === 'opengl')} onchange={(e) => { const flip = e.currentTarget.checked; edit((s) => { s.textures[g.label] = { ...(($state.snapshot(t)) as TextureSource), flip }; }); }} /> Flip vertically</label>
           </div>
         </div>
+        {#if t.kind === 'camera' && !viewer.cameraOn}<p class="hint">The webcam is off. <button class="link" onclick={() => viewer.openCamera()}>Turn it on</button></p>{/if}
         {#if viewer.imageError(pass, g.label)}<p class="hint bad">{viewer.imageError(pass, g.label)}</p>{/if}
       {/each}
       {#each samplers as g (g.name)}
@@ -187,7 +208,7 @@
   .uniform-column { flex: 1.5 0 350px; } .file { width: 100%; margin: 3px 0; }
   @container (min-width: 1180px) { .double { flex-grow: 3; } .double .uniforms { columns: 2; column-gap: 28px; } } .uniforms > :global(*) { break-inside: avoid; }
   h3 { font-size: 13px; font-weight: 600; margin: 0 0 6px; } h4 { font-size: 13px; font-weight: 500; color: var(--muted); margin: 10px 0 2px; }
-  .row { display: grid; grid-template-columns: minmax(80px, 36%) minmax(0, 1fr); grid-auto-columns: minmax(56px, auto); grid-auto-flow: column; gap: 6px; align-items: center; min-height: 30px; }
+  .row { display: grid; grid-template-columns: minmax(80px, 36%) minmax(0, 1fr); grid-auto-columns: minmax(56px, 84px); grid-auto-flow: column; gap: 6px; align-items: center; min-height: 30px; }
   .row > label, .row > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } small { color: var(--muted); margin-left: 3px; } .row input { width: 100%; }
   .hint, .note { color: var(--muted); margin: 2px 0 0; } .note { padding: 10px 12px; border-bottom: 1px solid var(--line); } .bad { color: var(--error); }
   .check { display: flex; gap: 6px; align-items: center; color: var(--muted); padding: 3px 0; }

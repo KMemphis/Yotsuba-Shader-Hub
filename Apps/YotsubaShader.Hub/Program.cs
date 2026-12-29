@@ -39,10 +39,10 @@ void Serve(int port, string? root, string missing, Action<IApplicationBuilder>? 
 var forum = ForumSession.Create();
 var updates = new UpdateService();
 var appUpdater = new AppUpdater();
-var dialog = new YotsubaShader.Hub.Viewer.FileDialog();
+var host = new YotsubaShader.Hub.Viewer.HostWindow();
 var token = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16));
 Serve(ports[0], content.Ui, ContentLocator.Missing("Hub UI", "npm run build (Apps/YotsubaShader.Hub/ui)"),
-    b => { b.UseRouting(); b.UseEndpoints(e => Api.Map(e, token, content.License, updates, appUpdater, forum, dialog)); });
+    b => { b.UseRouting(); b.UseEndpoints(e => Api.Map(e, token, content.License, updates, appUpdater, forum, host)); });
 // The narration audio (hundreds of MB) is left out of the bundle; when online, missing audio comes from the public site.
 Serve(ports[1], content.Docs, ContentLocator.Missing("Docs", "npm run build (Web/learn)"), b => b.Use(async (ctx, next) =>
 {
@@ -91,7 +91,9 @@ var window = new PhotinoWindow()
 if (!OperatingSystem.IsMacOS() && Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "icon.ico" : "icon.png") is { } iconFile && File.Exists(iconFile))
     window.SetIconFile(iconFile);
 window.RegisterWindowCreatedHandler((_, _) => MacDockIcon.Set(Path.Combine(AppContext.BaseDirectory, "icon.png")));
-dialog.Open = async (title, filter) => (await window.ShowOpenFileAsync(title, null, false, [filter])).FirstOrDefault();
+host.Open = async (title, filter) => (await window.ShowOpenFileAsync(title, null, false, [filter])).FirstOrDefault();
+host.Folder = async (title, start) => (await window.ShowOpenFolderAsync(title, Directory.Exists(start) ? start : null, false)).FirstOrDefault();
+host.FullScreen = on => window.Invoke(() => { if (OperatingSystem.IsMacOS()) MacWindow.FullScreen(on); else window.SetFullScreen(on); });
 window.Load(url);
 // On macOS, UNUserNotificationCenter throws an Objective-C exception that kills the process unless the app runs from a
 // .app bundle (so not with `dotnet run`). In that case the in-app banner is the only notice.

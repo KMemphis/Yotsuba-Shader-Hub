@@ -45,11 +45,18 @@ internal sealed class AssetStore : IDisposable
     public async Task<Asset> SaveAsync(string name, Stream body)
     {
         name = Path.GetFileName(name);
-        string folder = Path.Combine(_folder, "files", Guid.NewGuid().ToString("N")[..8]);
-        Directory.CreateDirectory(folder);
-        string path = Path.Combine(folder, name);
-        await using (FileStream f = File.Create(path)) await body.CopyToAsync(f);
-        return Register(path);
+        string arriving = Path.Combine(_folder, "files", Guid.NewGuid().ToString("N") + ".tmp"), content;
+        try
+        {
+            await using (FileStream f = File.Create(arriving)) await body.CopyToAsync(f);
+            await using (FileStream f = File.OpenRead(arriving)) content = Convert.ToHexString(await SHA1.HashDataAsync(f))[..16].ToLowerInvariant();
+            // The folder comes from the content, so the same file dropped twice is kept once.
+            string path = Path.Combine(_folder, "files", content, name);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            if (!File.Exists(path)) File.Move(arriving, path);
+            return Register(path);
+        }
+        finally { File.Delete(arriving); }
     }
 
     public string? PathOf(string id) => _paths.GetValueOrDefault(id);
@@ -93,6 +100,7 @@ internal sealed class AssetStore : IDisposable
     public static string Mime(string path) => Path.GetExtension(path).ToLowerInvariant() switch
     {
         ".png" => "image/png", ".jpg" or ".jpeg" => "image/jpeg", ".webp" => "image/webp", ".gif" => "image/gif",
-        ".bmp" => "image/bmp", ".avif" => "image/avif", ".svg" => "image/svg+xml", _ => "application/octet-stream",
+        ".bmp" => "image/bmp", ".avif" => "image/avif", ".svg" => "image/svg+xml",
+        ".mp3" => "audio/mpeg", ".m4a" or ".aac" => "audio/mp4", ".wav" => "audio/wav", ".flac" => "audio/flac", ".ogg" => "audio/ogg", _ => "application/octet-stream",
     };
 }

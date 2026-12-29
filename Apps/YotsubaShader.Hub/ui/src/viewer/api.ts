@@ -25,7 +25,7 @@ export const forgetProject = (path: string) => call(`/projects?path=${encodeURIC
 export const restorePackages = async (): Promise<string | null> => (await (await post('/restore')).json()).error ?? null;
 /** The system's file dialog. Null when the person cancels. */
 export async function pickProject(): Promise<string | null> { const r = await post('/pick', { kind: 'project' }); return r.status === 204 ? null : (await r.json()).path; }
-export async function pickFile(kind: 'image' | 'model'): Promise<AssetRef | null> { const r = await post('/pick', { kind }); return r.status === 204 ? null : r.json(); }
+export async function pickFile(kind: 'image' | 'model' | 'environment' | 'music'): Promise<AssetRef | null> { const r = await post('/pick', { kind }); return r.status === 204 ? null : r.json(); }
 
 export const getIndex = async (): Promise<ProjectInfo> => (await call('/index')).json();
 export const compile = async (id: string): Promise<CompileResult> => (await post('/compile', { id })).json();
@@ -33,6 +33,34 @@ export const getState = async (): Promise<Record<string, unknown>> => (await cal
 export const putState = (project: string, state: unknown) => call(`/state?project=${encodeURIComponent(project)}`, { method: 'PUT', body: JSON.stringify(state) });
 export const asset = async (a: AssetRef) => (await call(`/asset/${a.id}`)).blob();
 export const model = async (a: AssetRef) => (await call(`/model/${a.id}`)).arrayBuffer();
+/** The models used before in any project, newest first. */
+export type RecentModel = { id: string; name: string; folder: string };
+export const getModels = async (): Promise<RecentModel[]> => (await call('/models')).json();
+/** Null when its file is gone; the Hub then takes it out of the list. */
+async function used(path: string): Promise<AssetRef | null> {
+  const r = await fetch(url(path), { method: 'POST' });
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error((await r.json().catch(() => null))?.error ?? `The Hub answered ${r.status}.`);
+  return r.json();
+}
+export const recentModel = (id: string) => used(`/models/${id}`);
+export const getEnvironments = async (): Promise<RecentModel[]> => (await call('/environments')).json();
+export const recentEnvironment = (id: string) => used(`/environments/${id}`);
+
+/** Where things are exported. `choose` is false when the Hub has no window to ask for another folder. */
+export type Folders = { media: string; shaders: string; choose: boolean };
+export const getFolders = async (): Promise<Folders> => (await call('/exports')).json();
+export async function chooseFolder(kind: 'media' | 'shaders'): Promise<string | null> { const r = await post('/exports/folder', { kind }); return r.status === 204 ? null : (await r.json()).folder; }
+export const saveMedia = async (name: string, data: Blob): Promise<{ path: string; name: string }> => (await call(`/exports/media?name=${encodeURIComponent(name)}`, { method: 'POST', body: data })).json();
+export const reveal = (path: string) => post('/exports/reveal', { path });
+export const getEngines = async (): Promise<Record<string, boolean>> => (await call('/engines')).json();
+export const exportShader = async (request: unknown): Promise<{ folder: string; files: string[]; skipped: string[]; path: string }> => (await post('/engines', request)).json();
+export const getEditors = async (): Promise<{ editors: { id: string; name: string }[]; chosen?: string }> => (await call('/editors')).json();
+export const openInEditor = (path: string, line: number, editor?: string) => post('/editors/open', { path, line, editor });
+/** False when there is no window of the Hub, and the browser has to do it. */
+export const fullScreen = async (on: boolean): Promise<boolean> => (await (await post('/fullscreen', { on })).json()).done;
+
+export const animation = async (id: string, index: number) => (await call(`/model/${id}/animation/${index}`)).arrayBuffer();
 export const modelImage = async (id: string, index: number) => (await call(`/model/${id}/image/${index}`)).blob();
 export const assetUrl = (id: string) => url(`/asset/${id}`);
 export const upload = async (file: File): Promise<AssetRef> => (await call(`/upload?name=${encodeURIComponent(file.name)}`, { method: 'POST', body: file })).json();

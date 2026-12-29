@@ -1,6 +1,8 @@
+using System.IO.Compression;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Threading.Channels;
+using YotsubaShader.Extensions;
 using YotsubaShader.Hub.Setup;
 
 namespace YotsubaShader.Hub.Viewer;
@@ -63,6 +65,44 @@ internal sealed class ViewerSession : IDisposable
         if (started == Volatile.Read(ref _version)) _results[id] = result;
         return result;
     }
+
+    /// <summary>Writes a shader for an engine in its own folder, over what an earlier export left there.</summary>
+    public async Task<(string Folder, string[] Files, string[] Skipped)> ExportAsync(EngineRequest r, string folder, CancellationToken token)
+    {
+        ShaderEntry shader = _scanner.Find(r.Id) ?? throw new InvalidOperationException("This shader is no longer in the project.");
+        CompiledCode code = await _compiler.CodeAsync(shader, token);
+        string own = System.IO.Path.Combine(folder, shader.Name + " " + r.Engine);
+        // The images go next to the shader.
+        var images = new Dictionary<string, string>();
+        var copies = new List<(string From, string To)>();
+        foreach (EngineTexture t in r.Textures)
+            if (t.Asset is { } id && Assets.PathOf(id) is { } p && File.Exists(p)) { string file = t.Name + System.IO.Path.GetExtension(p).ToLowerInvariant(); images[t.Name] = file; copies.Add((p, file)); }
+        var skipped = new List<string>();
+        EngineExport.Output[] files = await Task.Run(() => EngineExport.Write(code, r, images, skipped), token);
+        if (r.Engine == "monogame")
+        {
+            // One file for every platform: a folder for each one, and what they share outside of them.
+            string zip = shader.Name + " MonoGame.zip";
+            Directory.CreateDirectory(folder);
+            using (var memory = new MemoryStream())
+            {
+                using (var archive = new ZipArchive(memory, ZipArchiveMode.Create, leaveOpen: true))
+                {
+                    foreach (EngineExport.Output f in files) { await using Stream to = archive.CreateEntry(f.Name).Open(); await to.WriteAsync(f.Bytes, token); }
+                    foreach ((string from, string to) in copies) archive.CreateEntryFromFile(from, to);
+                }
+                await File.WriteAllBytesAsync(System.IO.Path.Combine(folder, zip), memory.ToArray(), token);
+            }
+            return (folder, [zip], [.. skipped]);
+        }
+        Directory.CreateDirectory(own);
+        foreach (EngineExport.Output f in files) await File.WriteAllBytesAsync(System.IO.Path.Combine(own, f.Name), f.Bytes, token);
+        foreach ((string from, string to) in copies) File.Copy(from, System.IO.Path.Combine(own, to), overwrite: true);
+        return (own, [.. files.Select(f => f.Name), .. copies.Select(c => c.To)], [.. skipped]);
+    }
+
+    /// <summary>A C# file of the project, or one that the errors of a shader mention.</summary>
+    public bool Has(string path) => ShaderScanner.IsSource(path) && File.Exists(path) && (_scanner.Owns(path) || _results.Values.Any(r => r.Files.Contains(path) || r.Problems.Any(p => p.Path == path)));
 
     /// <summary>Restores the NuGet packages of the project. Returns the errors, or null when it worked.</summary>
     public async Task<string?> RestoreAsync(CancellationToken token)

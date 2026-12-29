@@ -61,6 +61,48 @@ sign=()
 if [[ "$rid" == osx-* ]]; then
   sign=(--signAppIdentity "${HUB_SIGN_IDENTITY:--}")
   [[ -n "${HUB_NOTARY_PROFILE:-}" ]] && sign+=(--notaryProfile "$HUB_NOTARY_PROFILE")
+
+  # The one vpk writes by itself, with the reason to use the camera: without it macOS never lets the Shader Viewer open the
+  # webcam. vpk copies this file as it is, so the identifier must stay the one of the releases before.
+  plist="$output/Info.plist"
+  cat > "$plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>Yotsuba Shader Hub</string>
+  <key>CFBundleIdentifier</key><string>com.YotsubaShader_contributors.YotsubaShader.Hub</string>
+  <key>CFBundleVersion</key><string>$version</string>
+  <key>CFBundleShortVersionString</key><string>${version%%-*}</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleSignature</key><string>????</string>
+  <key>CFBundleExecutable</key><string>$exe</string>
+  <key>CFBundleIconFile</key><string>$(basename "$icon")</string>
+  <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSCameraUsageDescription</key><string>The Shader Viewer shows your camera in a texture when you choose it. The image stays on this computer.</string>
+</dict>
+</plist>
+PLIST
+  # The signature asks for the hardened runtime, which also closes the camera unless the entitlements name it. The others are
+  # the ones vpk uses by itself.
+  entitlements="$output/Hub.entitlements"
+  cat > "$entitlements" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.automation.apple-events</key><true/>
+  <key>com.apple.security.cs.allow-dyld-environment-variables</key><true/>
+  <key>com.apple.security.cs.allow-jit</key><true/>
+  <key>com.apple.security.cs.allow-unsigned-executable-memory</key><true/>
+  <key>com.apple.security.cs.disable-library-validation</key><true/>
+  <key>com.apple.security.device.camera</key><true/>
+</dict>
+</plist>
+PLIST
+  plutil -lint "$plist" "$entitlements"
+  sign+=(--plist "$plist" --signEntitlements "$entitlements")
 fi
 
 vpk pack \
@@ -75,6 +117,7 @@ vpk pack \
   --runtime "$rid" \
   --channel "$rid" \
   --outputDir "$output"
+rm -f "$output/Info.plist" "$output/Hub.entitlements"
 # The Hub's "Download" button looks in the newest release for Yotsuba-Shader-Hub-<rid>.<ext> (Updates/InstallerDownload.cs), so
 # the installer is renamed to that fixed name (one per system and architecture: 6 in all). Velopack names it
 # <packId>-<rid>-Setup.exe / .pkg on Windows and macOS, and <packId>-<rid>.AppImage on Linux. The update feeds only

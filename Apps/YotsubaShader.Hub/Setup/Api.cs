@@ -13,7 +13,7 @@ internal static class Api
     };
 
     /// <summary>The API lives on the Hub's loopback origin; a per-launch token keeps other local pages from calling it.</summary>
-    public static void Map(IEndpointRouteBuilder e, string token, string? licensePath, Updates.UpdateService updates, Updates.AppUpdater app, Forum.ForumSession forum, Viewer.FileDialog dialog)
+    public static void Map(IEndpointRouteBuilder e, string token, string? licensePath, Updates.UpdateService updates, Updates.AppUpdater app, Forum.ForumSession forum, Viewer.HostWindow window)
     {
         var job = new InstallJob();
         job.Finished += updates.Invalidate; // the compiler may have changed version
@@ -23,7 +23,7 @@ internal static class Api
         Forum.ForumApi.Map(api, forum);
         Updates.UpdatesApi.Map(api, updates, app);
         Shaders.ShaderApi.Map(api);
-        Viewer.ViewerApi.Map(api, dialog);
+        Viewer.ViewerApi.Map(api, window);
 
         api.MapGet("/state", async () => Results.Json(new { components = Catalog.All, env = await Probe.RunAsync() }, Json));
 

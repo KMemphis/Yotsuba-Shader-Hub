@@ -1,27 +1,29 @@
 <script lang="ts">
-  import { autosFor, defaultValue, isColor, sourceOf, type AutoId, type Hint, type Leaf } from './values';
+  import { autosFor, isColor, rangeOf, sourceOf, valueOf, type AutoId, type Hint, type Leaf } from './values';
   import type { Settings } from './resolve';
+  import { viewer, type Pass } from './viewer.svelte';
+  import { dropKey, keyAt, moment, putKey } from './tracks';
   import Icon from './Icon.svelte';
 
-  let { leaf, hint, settings, edit, unused = false }: { leaf: Leaf; unused?: boolean; hint?: Hint; settings: Settings; edit: (change: (s: Settings) => void) => void } = $props();
+  let { pass, leaf, hint, settings, edit, unused = false }: { pass: Pass; leaf: Leaf; unused?: boolean; hint?: Hint; settings: Settings; edit: (change: (s: Settings) => void) => void } = $props();
 
   const autos = $derived(autosFor(leaf));
   const source = $derived(sourceOf(leaf, hint, settings));
-  const value = $derived(settings.values[leaf.path] ?? defaultValue(leaf, hint));
+  const moves = $derived(!!settings.timeline?.tracks[leaf.path]);
+  const value = $derived(valueOf(leaf, hint, settings, moves ? viewer.time : 0));
   const t = $derived(leaf.type);
   const integer = $derived(t.kind !== 'mat' && t.comp !== 'f32');
   const color = $derived(isColor(leaf, hint));
-  const touched = $derived(!!settings.values[leaf.path] || !!settings.sources[leaf.path]);
-  // Without a range in the code, the slider grows with the value.
-  const reach = $derived.by(() => { const m = Math.max(...value.map(Math.abs)); return m <= 1 ? 1 : m <= 10 ? 10 : 10 ** Math.ceil(Math.log10(m)); });
-  const min = $derived(hint?.min ?? (integer ? (t.kind !== 'mat' && t.comp === 'u32' ? 0 : -reach) : value.some((v) => v < 0) || t.kind === 'vec' ? -reach : 0));
-  const max = $derived(hint?.max ?? reach * (integer && reach === 1 ? 10 : 1));
-  const step = $derived(hint?.step ?? (integer ? 1 : Math.max(0.001, +((max - min) / 400).toPrecision(1))));
+  const touched = $derived(!!settings.values[leaf.path] || !!settings.sources[leaf.path] || moves);
+  const range = $derived(rangeOf(leaf, hint, value)), min = $derived(range.min), max = $derived(range.max), step = $derived(range.step);
 
-  const set = (i: number, v: number) => { if (Number.isFinite(v)) edit((s) => { const next = [...value]; next[i] = v; s.values[leaf.path] = next; }); };
-  const setAll = (v: number[]) => edit((s) => { s.values[leaf.path] = v; });
+  const set = (i: number, v: number) => { if (Number.isFinite(v)) { const next = [...value]; next[i] = v; setAll(next); } };
+  const setAll = (v: number[]) => viewer.setValue(pass, leaf.path, v);
+  const key = $derived(moves ? keyAt(settings.timeline, leaf.path, viewer.time) : null);
+  // The time stops, so the key goes where the person sees it. The first one of all goes at the start.
+  function toggleKey() { const now = value; viewer.playing = false; if (!settings.timeline) viewer.seek(0); viewer.editTimeline(pass, (l) => { const have = key; if (have) dropKey(l, leaf.path, have); else putKey(l, leaf.path, moment(viewer.time, l.length), now); }); }
   const choose = (id: string) => edit((s) => { s.sources[leaf.path] = id as AutoId | 'manual'; });
-  const reset = () => edit((s) => { delete s.values[leaf.path]; delete s.sources[leaf.path]; });
+  const reset = () => edit((s) => { delete s.values[leaf.path]; delete s.sources[leaf.path]; if (s.timeline) { delete s.timeline.tracks[leaf.path]; if (!Object.keys(s.timeline.tracks).length) delete s.timeline; } });
   const hex = $derived('#' + value.slice(0, 3).map((x) => Math.round(Math.max(0, Math.min(1, x)) * 255).toString(16).padStart(2, '0')).join(''));
   const show = (v: number) => +v.toFixed(4);
   const label = $derived(leaf.path);
@@ -58,11 +60,12 @@
       <option value="manual">Set by hand</option>{#each autos as a}<option value={a.id}>{a.label}</option>{/each}
     </select></span>
   {/if}
-  <button class="icon" class:none={!touched} title="Back to the default" aria-label="Reset {label}" onclick={reset}><Icon name="reset" /></button>
+  {#if source === 'manual' && t.kind !== 'mat'}<button class="icon key" class:on={!!key} class:moves title={key ? 'Remove the key of this moment' : moves ? 'Add a key at this moment' : 'Change it with time: adds a key at this moment'} aria-label={key ? `Remove the key of ${label}` : `Add a key to ${label}`} onclick={toggleKey}><Icon name="key" /></button>{/if}
+  <button class="icon last" class:none={!touched} title="Back to the default" aria-label="Reset {label}" onclick={reset}><Icon name="reset" /></button>
 </div>
 
 <style>
-  .row { display: grid; grid-template-columns: minmax(70px, 28%) minmax(0, 1fr) auto auto; gap: 6px; align-items: center; min-height: 28px; }
+  .row { display: grid; grid-template-columns: minmax(70px, 28%) minmax(0, 1fr) auto auto auto; gap: 6px; align-items: center; min-height: 28px; }
   .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .field { display: flex; align-items: center; gap: 6px; min-width: 0; } .whole { width: 100%; } .unused { color: var(--muted); } small { margin-left: 6px; color: var(--muted); font-style: italic; }
   .numbers { flex: 1; min-width: 0; display: grid; gap: 2px; } .number { display: grid; grid-template-columns: minmax(0, 1fr) 58px; gap: 6px; align-items: center; }
@@ -70,6 +73,7 @@
   .source { position: relative; width: 26px; height: 26px; display: grid; place-items: center; border-radius: var(--radius); color: var(--muted); } .source:hover { background: var(--soft); color: var(--text); } .source:focus-within { outline: 2px solid var(--accent); }
   .source select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; } .source option { color: var(--text); background: var(--panel); }
   .matrix { display: grid; gap: 2px; flex: 1; } .matrix input { width: 100%; padding: 0 3px; font-size: .85em; }
+  .last { grid-column: -2; } .key { color: var(--muted); width: 24px; } .key.moves { color: var(--accent); } .key.on :global(path) { fill: currentColor; }
   code { font: .9em var(--mono); color: var(--muted); } .none { visibility: hidden; }
   input[type='number']::-webkit-inner-spin-button { display: none; }
 </style>

@@ -1,4 +1,6 @@
 import { invert, multiply, transpose, type Mat4, type Vec3 } from './math';
+import type { Sound } from './live';
+import { trackAt, type Timeline } from './tracks';
 import type { WType } from './wgsl';
 
 export type Hint = { min?: number; max?: number; step?: number; color?: boolean; default?: number[]; text?: string };
@@ -10,6 +12,7 @@ export type FrameInfo = {
   /** x, y, and where the button was last pressed; in pixels from the top left. */
   mouse: [number, number, number, number];
   model: Mat4; view: Mat4; projection: Mat4; eye: Vec3;
+  sound: Sound;
 };
 
 export function leavesOf(t: WType, path: string, name = path, offset = 0, out: Leaf[] = []): Leaf[] {
@@ -20,7 +23,7 @@ export function leavesOf(t: WType, path: string, name = path, offset = 0, out: L
 }
 
 export type AutoId = 'time' | 'delta' | 'frame' | 'resolution' | 'texel' | 'aspect' | 'mouse' | 'mouse01' | 'model' | 'view' | 'projection'
-  | 'viewProjection' | 'modelView' | 'mvp' | 'inverseModel' | 'inverseView' | 'inverseProjection' | 'inverseViewProjection' | 'normal' | 'eye' | 'phase' | `clip${Row}` | `world${Row}`;
+  | 'viewProjection' | 'modelView' | 'mvp' | 'inverseModel' | 'inverseView' | 'inverseProjection' | 'inverseViewProjection' | 'normal' | 'eye' | 'phase' | 'bass' | 'middle' | 'treble' | 'volume' | `clip${Row}` | `world${Row}`;
 type Row = 0 | 1 | 2 | 3;
 
 type Auto = { id: AutoId; label: string; fits: (t: Leaf['type']) => boolean; names: string[] };
@@ -54,6 +57,9 @@ export const AUTO: Auto[] = [
   { id: 'inverseView', label: 'Inverse view', fits: matrix, names: ['inverseview', 'viewinverse', 'invview', 'viewtoworld'] },
   { id: 'inverseProjection', label: 'Inverse projection', fits: matrix, names: ['inverseprojection', 'projectioninverse', 'invprojection', 'invproj'] },
   { id: 'inverseViewProjection', label: 'Inverse view × projection', fits: matrix, names: ['inverseviewprojection', 'viewprojectioninverse', 'invviewprojection', 'invviewproj', 'inverseviewproj'] },
+  // Only when the person chooses them: nothing says that a uniform called Volume is about a song.
+  { id: 'volume', label: 'Music, volume', fits: real, names: [] }, { id: 'bass', label: 'Music, bass', fits: real, names: [] },
+  { id: 'middle', label: 'Music, middle', fits: real, names: [] }, { id: 'treble', label: 'Music, treble', fits: real, names: [] },
   // A matrix passed as four vectors, one per row: ClipX..ClipW, MvpRow0..MvpRow3, World0..World3.
   ...([0, 1, 2, 3] as Row[]).flatMap((i): Auto[] => [
     { id: `clip${i}`, label: `World × view × projection, row ${i + 1}`, fits: vector(4), names: rows(['clip', 'mvp', 'wvp', 'worldviewproj', 'worldviewprojection', 'modelviewprojection', 'viewproj', 'viewprojection'], i) },
@@ -73,6 +79,35 @@ export const naturalSource = (leaf: Leaf, hint?: Hint): AutoId | 'manual' =>
 export const sourceOf = (leaf: Leaf, hint: Hint | undefined, s: { sources: Record<string, AutoId | 'manual'>; values: Record<string, number[]> }): AutoId | 'manual' =>
   s.sources[leaf.path] ?? (s.values[leaf.path] ? 'manual' : naturalSource(leaf, hint));
 
+export const fromMusic = (id: string) => id === 'bass' || id === 'middle' || id === 'treble' || id === 'volume';
+
+/** What a uniform set by hand holds at one moment: its keys, if it has them, or the value chosen. */
+export const valueOf = (leaf: Leaf, hint: Hint | undefined, s: { values: Record<string, number[]>; timeline?: Timeline }, time: number): number[] =>
+  (s.timeline && trackAt(s.timeline, leaf.path, time)) ?? s.values[leaf.path] ?? defaultValue(leaf, hint);
+
+/** The ends of a slider. Without a range in the code it grows with the value. */
+export function rangeOf(leaf: Leaf, hint: Hint | undefined, value: number[]): { min: number; max: number; step: number } {
+  const t = leaf.type, integer = t.kind !== 'mat' && t.comp !== 'f32', unsigned = t.kind !== 'mat' && t.comp === 'u32', most = Math.max(...value.map(Math.abs));
+  const reach = most <= 1 ? 1 : most <= 10 ? 10 : 10 ** Math.ceil(Math.log10(most));
+  const min = hint?.min ?? (unsigned ? 0 : integer ? -reach : value.some((v) => v < 0) || t.kind === 'vec' ? -reach : 0);
+  const max = hint?.max ?? reach * (integer && reach === 1 ? 10 : 1);
+  return { min, max, step: hint?.step ?? (integer ? 1 : Math.max(0.001, +((max - min) / 400).toPrecision(1))) };
+}
+
+/** Another value within the limits of a uniform, or null when moving it would only break the image. */
+export function surprise(leaf: Leaf, hint: Hint | undefined, value: number[]): number[] | null {
+  const t = leaf.type;
+  if (t.kind === 'mat') return null;
+  if (t.kind === 'vec' && t.n >= 3 && DIRECTION.test(leaf.name)) { const v = [0, 1, 2].map(() => Math.random() * 2 - 1); v[1] = Math.abs(v[1]) + 0.2; return value.map((x, i) => v[i] ?? x); }
+  if (isColor(leaf, hint)) {
+    const h = Math.random() * 6, s = 0.35 + Math.random() * 0.65, l = 0.3 + Math.random() * 0.7;
+    const rgb = [0, 4, 2].map((o) => { const k = Math.max(0, Math.min(1, Math.abs(((h + o) % 6) - 3) - 1)); return +(l * (1 - s + s * k)).toFixed(3); });
+    return value.map((x, i) => rgb[i] ?? x);
+  }
+  const r = rangeOf(leaf, hint, value), low = /opacity|alpha/i.test(leaf.name) ? r.min + (r.max - r.min) / 2 : r.min;
+  return value.map(() => { const v = low + Math.random() * (r.max - low); return t.comp === 'f32' ? +v.toPrecision(4) : Math.round(v); });
+}
+
 /** `bottomUp`: the OpenGL convention, where y grows upwards. */
 export function autoValue(id: AutoId, f: FrameInfo, bottomUp: boolean): number[] | Mat4 {
   const y = (v: number) => (bottomUp ? f.height - v : v);
@@ -82,6 +117,7 @@ export function autoValue(id: AutoId, f: FrameInfo, bottomUp: boolean): number[]
   switch (id as Exclude<AutoId, `clip${Row}` | `world${Row}`>) {
     case 'phase': return [(f.time / 3) % 1];
     case 'time': return [f.time];
+    case 'bass': return [f.sound[0]]; case 'middle': return [f.sound[1]]; case 'treble': return [f.sound[2]]; case 'volume': return [f.sound[3]];
     case 'delta': return [f.delta];
     case 'frame': return [f.frame];
     case 'aspect': return [f.width / f.height];

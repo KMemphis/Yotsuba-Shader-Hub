@@ -121,6 +121,24 @@ internal sealed partial class PreviewCompiler(ShaderProject project)
         finally { _one.Release(); }
     }
 
+    /// <summary>The shader as the compiler gives it, for the engines. It throws with what is wrong when it does not compile.</summary>
+    public async Task<CompiledCode> CodeAsync(ShaderEntry shader, CancellationToken token)
+    {
+        CSharpCompilation compilation = (await project.CompilationAsync(shader, token)).Compilation
+            ?? Standalone(ShaderProject.TextOf(shader.Path) ?? throw new FileNotFoundException("The file no longer exists."), shader.Style, shader.Path, shader.Class);
+        await _one.WaitAsync(token);
+        try
+        {
+            return await Task.Run(() =>
+            {
+                var failures = new List<ShaderFailure>();
+                return CSharpToSpirvCompiler.Compile(compilation, failures, token).FirstOrDefault(c => c.CSharpFullClassName == shader.Class)
+                    ?? throw new InvalidOperationException(failures.FirstOrDefault()?.Message ?? "The shader has errors. Fix them first.");
+            }, token);
+        }
+        finally { _one.Release(); }
+    }
+
     private static PreviewResult Run(CSharpCompilation compilation, string name, string? note, Stopwatch clock, CancellationToken token)
     {
         TypeDeclarationSyntax[] used = Dependencies(compilation, name, token);

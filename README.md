@@ -38,12 +38,24 @@ YOTSUBA_COMMUNITY_URL=http://127.0.0.1:5080 dotnet run --project Apps/YotsubaSha
 
 ## Shader Viewer
 
-Abre un `.csproj`, lista sus shaders (clases con un método `[ShaderStage]`) y los ejecuta con WebGPU. No tiene editor: vigila los archivos y vuelve a compilar al guardar desde cualquier editor. Los proyectos abiertos, los valores, los passes y las miniaturas se guardan en la carpeta de datos del Hub (`viewer/`), nunca en el proyecto.
+Abre un `.csproj`, lista sus shaders (clases con un método `[ShaderStage]`) y los ejecuta con WebGPU. No tiene editor: vigila los archivos y vuelve a compilar al guardar desde cualquier editor. Los proyectos abiertos, los valores, los passes y las miniaturas se guardan en la carpeta de datos del Hub (`viewer/`), nunca en el proyecto. También la lista de modelos 3D usados, común a todos los proyectos (`models.json`). No se usa localStorage para eso: el puerto cambia en cada arranque y el navegador lo trata como otro sitio.
 
 - `Apps/YotsubaShader.Hub/Viewer/`: carga el proyecto con Roslyn, compila con `YotsubaShader.Compiler.Library` y pasa de SPIR-V a WGSL con la librería nativa del paquete `YotsubaShader.Compiler.CLI`. La versión de los tres está en `YotsubaVersion`, en `YotsubaShader.Hub.csproj`.
 - `Apps/YotsubaShader.Hub/ui/src/viewer/`: la pantalla y el dibujo.
 
+Los modelos GLB y glTF con animaciones se reproducen con cualquier shader: el visor mueve los vértices en la GPU (`rig.ts`) antes de que el shader los lea. Se admiten huesos, nodos que se mueven y morph targets. Si el shader declara una lista de matrices de huesos, como `[ArrayLength(72)] public mat4[] Bones`, recibe las matrices y los vértices sin mover, con `Joints` y `Weights`, y los mueve él mismo.
+
 Un comentario junto al uniform define su control: `public float Glow; // ui: 0..2 step 0.01 default 0.5` o `// ui: color`.
+
+Además:
+
+- **Exportar** (`ExportPanel.svelte`, `record.ts`, `EngineExport.cs`): PNG con o sin fondo, GIF y vídeo MP4 en bucle, con la canción si la hay, y el shader para MonoGame, KNI, FNA, Godot y Unity con los valores de ese momento. MonoGame sale en un `.zip` con una carpeta por plataforma (DesktopGL, WindowsDX, DirectX12, DesktopVK, iOS y Android) y una clase de C# con los valores. Si una plataforma no compila, el resto sale igual y el panel dice cuál falta y por qué.
+- **Valores**: variantes con nombre, línea para comparar dos variantes o dos shaders, valores al azar que se pueden deshacer y claves en una línea de tiempo (`tracks.ts`).
+- **Entradas**: entorno HDRI (`environment.ts`), y canción o cámara web como textura (`live.ts`).
+- **Revisar**: lupa con el valor exacto de cada píxel (NaN, infinito, mayor que 1), malla, normales, UV y huesos del modelo, y tiempo de GPU de cada pass.
+- **Modo exposición** a pantalla completa y abrir el shader en el editor instalado, en su línea o en la del error (`Editors.cs`).
+
+En macOS la cámara necesita el texto de `Info.plist` y el permiso de la firma que escribe `scripts/hub/pack.sh`; con `dotnet run` el sistema puede negarla.
 
 Para verlo en un navegador durante el desarrollo, `dotnet run --project Apps/YotsubaShader.Hub -- --serve` sirve el Hub sin ventana y escribe su dirección.
 

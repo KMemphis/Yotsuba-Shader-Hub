@@ -1,4 +1,5 @@
 import { cross, normalize, type Vec3 } from './math';
+import { readRig, type Rig } from './rig';
 import type { WType } from './wgsl';
 
 export type Attribute = { size: number; data: Float32Array };
@@ -6,6 +7,8 @@ export type Material = { name: string; images: Record<string, number>; baseColor
 export type Mesh = {
   id: string; vertices: number; attributes: Map<string, Attribute>; indices: Uint32Array;
   parts: { start: number; count: number; material: number }[]; materials: Material[];
+  /** Only in a model with animations. */
+  rig?: Rig;
 };
 
 export const SHAPES = [
@@ -73,15 +76,17 @@ function make(id: Shape): Mesh {
   }
 }
 
-/** The binary the service sends: header length, header as JSON, attributes as float32, indices as uint32. */
+/** The binary the service sends: header length, header as JSON, attributes as float32, indices as uint32, and what the animations need. */
 export function readModel(id: string, buffer: ArrayBuffer): Mesh {
   const length = new DataView(buffer).getUint32(0, true), base = 4 + length;
   const h = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 4, length)));
-  return {
+  const mesh: Mesh = {
     id, vertices: h.vertices, parts: h.parts, materials: h.materials,
     attributes: new Map(h.attributes.map((a: { name: string; size: number; offset: number }) => [a.name, { size: a.size, data: new Float32Array(buffer, base + a.offset, a.size * h.vertices) }])),
     indices: new Uint32Array(buffer, base + h.indexOffset, h.indices),
   };
+  if (h.rig) mesh.rig = readRig(id, buffer, base, h, mesh);
+  return mesh;
 }
 
 export const CONSTANTS = [{ id: '=0', label: 'Zero' }, { id: '=1', label: 'One' }, { id: '=index', label: 'Vertex number' }];

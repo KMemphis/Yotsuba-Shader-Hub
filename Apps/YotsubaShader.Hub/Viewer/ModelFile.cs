@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Numerics;
-using System.Text.Json;
 using SharpGLTF.Memory;
 using SharpGLTF.Schema2;
 
@@ -13,10 +12,10 @@ namespace YotsubaShader.Hub.Viewer;
 internal sealed class ModelFile
 {
     private sealed class Channel(int size) { public readonly int Size = size; public readonly List<float> Data = []; }
-    private sealed record Part(int Start, int Count, int Material);
+    private sealed record Part(int Start, int Count, int Material, bool Mirrored = false);
     private sealed record MaterialInfo(string Name, Dictionary<string, int> Images, float[] BaseColor);
 
-    // Many exporters write details that the specification does not allow, often in animations, which are not used here.
+    // Many exporters write details that the specification does not allow, often in animations, and most still work.
     private static readonly ReadSettings Tolerant = new() { Validation = SharpGLTF.Validation.ValidationMode.Skip };
 
     private readonly SortedDictionary<string, Channel> _channels = new(StringComparer.Ordinal);
@@ -24,6 +23,9 @@ internal sealed class ModelFile
     private readonly List<Part> _parts = [];
     private readonly List<MaterialInfo> _materials = [];
     private int _count;
+    /// <summary>Only for a model with animations.</summary>
+    private ModelRig? _rig;
+    private Matrix4x4 _fit = Matrix4x4.Identity;
 
     public static ModelFile Load(string path) => Path.GetExtension(path).ToLowerInvariant() switch
     {
@@ -38,6 +40,9 @@ internal sealed class ModelFile
         MemoryImage image = ModelRoot.Load(path, Tolerant).LogicalImages[index].Content;
         return (image.Content.ToArray(), image.MimeType);
     }
+
+    /// <summary>The keys of one of the animations of a .glb or .gltf.</summary>
+    public static void WriteClip(string path, int index, Stream output) => ModelRig.WriteClip(ModelRoot.Load(path, Tolerant), index, output);
 
     private Channel Get(string name, int size)
     {
@@ -60,6 +65,7 @@ internal sealed class ModelFile
             }
             m._materials.Add(new(material.Name ?? $"Material {material.LogicalIndex + 1}", images, color));
         }
+        if (ModelRig.Fits(model)) m._rig = new(model);
         foreach (Node node in (model.DefaultScene ?? model.LogicalScenes[0]).VisualChildren) m.Visit(node, Matrix4x4.Identity);
         return m.Finish();
     }
@@ -91,6 +97,7 @@ internal sealed class ModelFile
                 if (name == "TANGENT") for (int i = 0; i < count; i++) Put(values, i * 4, Safe(Vector3.TransformNormal(At(values, i * 4), pose?[i] ?? world)));
                 for (int k = 0; k < count; k++) for (int j = 0; j < c.Size; j++) c.Data.Add(j < size ? values[k * size + j] : 0);
             }
+            _rig?.Add(node, primitive, count);
             _count += count;
             bool mirrored = (pose is { Length: > 0 } ? pose[0] : world).GetDeterminant() < 0;
             foreach ((int a, int b, int c) in primitive.GetTriangleIndices())
@@ -99,7 +106,7 @@ internal sealed class ModelFile
                 _indices.Add((uint)(from + (mirrored ? c : b)));
                 _indices.Add((uint)(from + (mirrored ? b : c)));
             }
-            _parts.Add(new(start, _indices.Count - start, primitive.Material?.LogicalIndex ?? -1));
+            _parts.Add(new(start, _indices.Count - start, primitive.Material?.LogicalIndex ?? -1, mirrored));
         }
         foreach (Node child in node.VisualChildren) Visit(child, world);
     }
@@ -210,6 +217,9 @@ internal sealed class ModelFile
         float scale = 2 / Math.Max(1e-6f, Math.Max(extent.X, Math.Max(extent.Y, extent.Z)));
         for (int i = 0; i < _count; i++) { Vector3 v = (P(i) - centre) * scale; p[i * 3] = v.X; p[i * 3 + 1] = v.Y; p[i * 3 + 2] = v.Z; }
 
+        _fit = Matrix4x4.CreateTranslation(-centre) * Matrix4x4.CreateScale(scale);
+        _rig?.FillNormals(_indices, _parts.Select(p => (p.Start, p.Count, p.Mirrored)));
+
         Channel normal = Get("NORMAL", 3);
         Pad("NORMAL", normal, _count);
         var smooth = new Vector3[_count];
@@ -228,22 +238,21 @@ internal sealed class ModelFile
         return this;
     }
 
-    /// <summary>u32 header length, header as JSON padded to 4 bytes, the attributes as float32 and the indices as uint32.</summary>
+    /// <summary>u32 header length, header as JSON padded to 4 bytes, the attributes as float32, the indices as uint32 and what the animations need.</summary>
     public void Write(Stream output)
     {
         int offset = 0;
         var attributes = _channels.Select(c => { var a = new { name = c.Key, size = c.Value.Size, offset }; offset += c.Value.Data.Count * 4; return a; }).ToArray();
-        byte[] header = JsonSerializer.SerializeToUtf8Bytes(new
+        using var w = new BinaryWriter(output, System.Text.Encoding.UTF8, leaveOpen: true);
+        ModelRig.WriteHeader(w, new
         {
             vertices = _count, indices = _indices.Count, attributes, indexOffset = offset,
             parts = _parts.Select(p => new { start = p.Start, count = p.Count, material = p.Material }),
             materials = _materials.Select(m => new { name = m.Name, images = m.Images, baseColor = m.BaseColor }),
+            rig = _rig?.Header(offset + _indices.Count * 4, _fit),
         });
-        Array.Resize(ref header, (header.Length + 3) / 4 * 4);
-        for (int i = header.Length - 1; i >= 0 && header[i] == 0; i--) header[i] = (byte)' ';
-        using var w = new BinaryWriter(output, System.Text.Encoding.UTF8, leaveOpen: true);
-        w.Write((uint)header.Length); w.Write(header);
         foreach (Channel c in _channels.Values) w.Write(System.Runtime.InteropServices.MemoryMarshal.AsBytes(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(c.Data)));
         w.Write(System.Runtime.InteropServices.MemoryMarshal.AsBytes(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_indices)));
+        _rig?.Write(w);
     }
 }
