@@ -1,0 +1,65 @@
+name: Update YotsubaShader
+
+# The Hub carries its own copy of the compiler. When a new YotsubaShader is on NuGet, this checks it on every platform
+# and publishes a Hub with it. A version that fails the checks is not published.
+on:
+  schedule:
+    - cron: '17 */3 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: update-compiler
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  find:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.find.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - id: find
+        run: python3 scripts/hub/new_compiler.py find | tee -a "$GITHUB_OUTPUT"
+
+  check:
+    needs: find
+    if: needs.find.outputs.version != ''
+    uses: ./.github/workflows/ci.yml
+    with:
+      yotsuba_version: ${{ needs.find.outputs.version }}
+
+  publish:
+    needs: [find, check]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # What was checked. If main moved meanwhile, the push is rejected and the next run tries again.
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - name: Commit, release and pack
+        env:
+          GH_TOKEN: ${{ github.token }}
+          YOTSUBA: ${{ needs.find.outputs.version }}
+        run: |
+          hub="$(python3 scripts/hub/new_compiler.py apply "$YOTSUBA")"
+          hub="${hub#hub=}"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -am "Hub $hub: YotsubaShader $YOTSUBA"
+          git tag "v$hub"
+          git push --atomic origin HEAD:refs/heads/main "refs/tags/v$hub"
+          gh release create "v$hub" --verify-tag --title "Yotsuba Shader Hub $hub" \
+            --notes "The Shader Viewer now compiles with [YotsubaShader $YOTSUBA](https://github.com/KMemphis/YotsubaShader/releases/tag/v$YOTSUBA)."
+          # A release made with the token of a workflow does not start other workflows, so the packages are asked for here.
+          gh workflow run release.yml --ref main -f tag="v$hub"

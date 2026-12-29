@@ -61,8 +61,9 @@ export type Plan = {
 const SKY = /sky|env(ironment|map|$|_)|hdri|irradian|cubemap|reflection/i;
 const SCREEN = /source|screen|scene|input|previous|prev|main|buffer|pass|frame|image|sprite|backbuffer/i;
 
+/** `ORM` is occlusion, roughness and metal in one image. `ColorMap` has those letters too, and it is the color. */
 export function channelFor(name: string, materials: Material[]): string | null {
-  const wanted = /norm|bump/i.test(name) ? 'Normal' : /rough|metal|orm/i.test(name) ? 'MetallicRoughness' : /occl|ao\b/i.test(name) ? 'Occlusion' : /emis|glow/i.test(name) ? 'Emissive' : 'BaseColor';
+  const wanted = /norm|bump/i.test(name) ? 'Normal' : /rough|metal|(?<!col)orm/i.test(name) ? 'MetallicRoughness' : /occl|ao\b/i.test(name) ? 'Occlusion' : /emis|glow/i.test(name) ? 'Emissive' : 'BaseColor';
   return materials.some((m) => wanted in m.images) ? wanted : null;
 }
 
@@ -160,6 +161,8 @@ export function resolve(items: PassItem[], environment = false): Plan[] {
     const screen = !!fragment && (geometry === 'none' || geometry === 'quad') && !fromBuffer;
     const textures: Plan['textures'] = new Map();
     let usedPrevious = false;
+    // An effect that reads two images, like a bloom, wants the blurred one and the scene as it was before the effects.
+    const scene = plans.filter((p) => p.image && ![...p.textures.values()].some((t) => t.kind === 'previous' || t.kind === 'pass')).at(-1);
     for (const g of module.globals) {
       if (g.kind !== 'texture') continue;
       let source = s.textures[g.label];
@@ -169,6 +172,7 @@ export function resolve(items: PassItem[], environment = false): Plan[] {
         if (environment && (g.texture.view === 'cube' || (g.texture.view === '2d' && SKY.test(g.label)))) source = { kind: 'environment' };
         else if (before && !usedPrevious && g.texture.view === '2d' && (screen || SCREEN.test(g.label))) source = { kind: 'previous' };
         else if (channel) source = { kind: 'model', channel };
+        else if (screen && usedPrevious && scene && g.texture.view === '2d' && !/height|displace|noise|norm/i.test(g.label)) source = { kind: 'pass', key: scene.item.key };
         else source = { kind: 'builtin', id: /height|displace/i.test(g.label) ? 'red-brick-height' : (/noise/i.test(g.label) ? 'noise' : /norm/i.test(g.label) ? 'flat-normal' : 'grid') };
       }
       if (source.kind === 'previous') usedPrevious = true;

@@ -5,6 +5,13 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # update-compiler.yml runs these same checks with a YotsubaShader that the Hub does not have yet.
+  workflow_call:
+    inputs:
+      yotsuba_version:
+        type: string
+        required: false
+        default: ''
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -16,6 +23,7 @@ permissions:
 env:
   DOTNET_NOLOGO: true
   DOTNET_CLI_TELEMETRY_OPTOUT: true
+  YOTSUBA: ${{ inputs.yotsuba_version && format('-p:YotsubaVersion={0}', inputs.yotsuba_version) || '' }}
 
 jobs:
   hub:
@@ -40,7 +48,7 @@ jobs:
           npm run build
       - name: Hub and community server
         run: |
-          dotnet build Apps/YotsubaShader.Hub/YotsubaShader.Hub.csproj -c Release
+          dotnet build Apps/YotsubaShader.Hub/YotsubaShader.Hub.csproj -c Release $YOTSUBA
           dotnet build Apps/YotsubaShader.Community/YotsubaShader.Community.csproj -c Release
 
   # The Shader Viewer compiles inside the Hub with a native library per platform, so each one is checked before a release.
@@ -66,7 +74,7 @@ jobs:
       - name: Publish the Hub and compile a shader with it
         shell: bash
         run: |
-          dotnet publish Apps/YotsubaShader.Hub/YotsubaShader.Hub.csproj -c Release -r '${{ matrix.rid }}' --self-contained -o out
+          dotnet publish Apps/YotsubaShader.Hub/YotsubaShader.Hub.csproj -c Release -r '${{ matrix.rid }}' --self-contained $YOTSUBA -o out
           # Without the offline content the other checks of the self-test fail here; release.yml runs all of them.
           ./out/YotsubaShaderHub --selftest selftest.txt || true
           for _ in $(seq 1 60); do [[ -f selftest.txt ]] && break; sleep 1; done
