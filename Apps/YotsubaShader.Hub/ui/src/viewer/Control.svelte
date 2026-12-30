@@ -1,6 +1,6 @@
 <script lang="ts">
   import { autosFor, isColor, rangeOf, sourceOf, valueOf, type AutoId, type Hint, type Leaf } from './values';
-  import type { Settings } from './resolve';
+  import { lightOf, type Settings } from './resolve';
   import { viewer, type Pass } from './viewer.svelte';
   import { dropKey, keyAt, moment, putKey } from './tracks';
   import Icon from './Icon.svelte';
@@ -10,7 +10,11 @@
   const autos = $derived(autosFor(leaf));
   const source = $derived(sourceOf(leaf, hint, settings));
   const moves = $derived(!!settings.timeline?.tracks[leaf.path]);
-  const value = $derived(valueOf(leaf, hint, settings, moves ? viewer.time : 0));
+  // The direction of the sun comes from the pass before where it was set, until this one gets its own.
+  const light = $derived.by(() => { const plan = viewer.plans.find((p) => p.item.key === pass.key); return plan ? lightOf(viewer.plans, plan, leaf, settings) : null; });
+  const from = $derived(light ? viewer.passes.findIndex((p) => p.key === light.plan.item.key) : -1);
+  const given = $derived(light ? viewer.passes[from] ? viewer.settingsOf(viewer.passes[from]) : light.plan.item.settings : settings);
+  const value = $derived(valueOf(light?.leaf ?? leaf, hint, given, moves || given.timeline?.tracks[light?.leaf.path ?? ''] ? viewer.time : 0));
   const t = $derived(leaf.type);
   const integer = $derived(t.kind !== 'mat' && t.comp !== 'f32');
   const color = $derived(isColor(leaf, hint));
@@ -30,7 +34,7 @@
 </script>
 
 <div class="row">
-  <span class="label" class:unused title={[leaf.path, unused ? 'The shader does not use it, so changing it has no effect.' : '', hint?.text].filter(Boolean).join('\n')}>{label}{#if unused}<small>not used</small>{/if}</span>
+  <span class="label" class:unused title={[leaf.path, unused ? 'The shader does not use it, so changing it has no effect.' : '', hint?.text].filter(Boolean).join('\n')}>{label}{#if unused}<small>not used</small>{:else if light}<small title="It takes the value of that pass until you change it here">from pass {from + 1}</small>{/if}</span>
   <div class="field">
     {#if source !== 'manual'}
       <select class="whole" aria-label="Source of {label}" title="Where the value comes from" value={source} onchange={(e) => choose(e.currentTarget.value)}>

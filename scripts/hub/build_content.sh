@@ -54,7 +54,8 @@ else
   (cd "$web" && npm run playground && node build.mjs)
   site_dist="$web/dist"
 fi
-copy_tree "$site_dist" "$out/site"
+# learn-audio: narration that the website serves for learn. Like the rest of the audio, it is not bundled.
+copy_tree "$site_dist" "$out/site" learn-audio
 
 cp "$repo/LICENSE" "$out/LICENSE"
 test -f "$out/ui/index.html"

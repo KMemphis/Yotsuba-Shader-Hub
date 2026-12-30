@@ -67,6 +67,8 @@
   const BUILTIN = [{ id: 'grid', label: 'Grid' }, { id: 'marble', label: 'Marble' }, { id: 'red-brick', label: 'Red brick' }, { id: 'red-brick-height', label: 'Red brick, height' }, { id: 'noise', label: 'Noise' }, { id: 'white', label: 'White' }, { id: 'black', label: 'Black' }, { id: 'flat-normal', label: 'Flat normal map' }];
   const sampler = (n: string): SamplerChoice => settings.samplers[n] ?? { filter: 'linear', wrap: plan && plan.geometry !== 'none' && plan.geometry !== 'quad' ? 'repeat' : 'clamp-to-edge' };
   const optional = <K extends keyof Settings>(k: K, v: string, value: Settings[K]) => edit((s) => { if (v === '') delete s[k]; else s[k] = value; });
+  /** The buffers with whole numbers that a compute shader writes: any of them can say how much to draw. */
+  const counts = $derived(!plan ? [] : viewer.plans.filter((p) => p.index <= plan!.index).flatMap((p) => p.buffers.filter((b) => !b.from && b.global.writable && b.stride === 4 && /u32|i32/.test(JSON.stringify(b.global.type))).map((b) => ({ key: p.item.key, name: p.item.name, label: b.global.label }))));
   const whole = (e: Event) => { const n = (e.currentTarget as HTMLInputElement).valueAsNumber; return Number.isFinite(n) ? Math.max(1, Math.round(n)) : undefined; };
 </script>
 
@@ -141,7 +143,7 @@
               <optgroup label="Live">{#if viewer.environment || t.kind === 'environment'}<option value="environment">Environment (HDRI)</option>{/if}<option value="music">Music, frequencies and wave</option><option value="camera">Webcam</option></optgroup>
               <optgroup label="Included">{#each BUILTIN as b}<option value={`builtin:${b.id}`}>{b.label}</option>{/each}</optgroup>
             </select>
-            <label class="check"><input type="checkbox" checked={t.flip ?? ((t.kind === 'pass' || t.kind === 'previous') && plan.convention === 'opengl')} onchange={(e) => { const flip = e.currentTarget.checked; edit((s) => { s.textures[g.label] = { ...(($state.snapshot(t)) as TextureSource), flip }; }); }} /> Flip vertically</label>
+            {#if !(g.texture.view === 'cube' && (t.kind === 'pass' || t.kind === 'previous'))}<label class="check"><input type="checkbox" checked={t.flip ?? ((t.kind === 'pass' || t.kind === 'previous') && plan.convention === 'opengl')} onchange={(e) => { const flip = e.currentTarget.checked; edit((s) => { s.textures[g.label] = { ...(($state.snapshot(t)) as TextureSource), flip }; }); }} /> Flip vertically</label>{/if}
           </div>
         </div>
         {#if t.kind === 'camera' && !viewer.cameraOn}<p class="hint">The webcam is off. <button class="link" onclick={() => viewer.openCamera()}>Turn it on</button></p>{/if}
@@ -178,21 +180,26 @@
       <select id="convention" class="wide" value={plan.convention} onchange={(e) => { const v = e.currentTarget.value as Convention; edit((s) => { s.convention = v; }); }}><option value="direct3d">Direct3D and Metal, y starts at the top</option><option value="opengl">OpenGL, y starts at the bottom</option><option value="vulkan">Vulkan, clip space upside down</option></select></div>
     {#if plan.fragment}
       <div class="row"><label for="output">Draws on</label>
-        <select id="output" class="wide" value={settings.output ?? ''} onchange={(e) => optional('output', e.currentTarget.value, e.currentTarget.value as 'new' | 'over')}><option value="">Automatic, now {plan.over ? 'the previous image' : 'a new image'}</option><option value="new">A new image</option><option value="over">The previous image</option></select></div>
+        <select id="output" class="wide" value={settings.output ?? ''} onchange={(e) => optional('output', e.currentTarget.value, e.currentTarget.value as 'new' | 'over' | 'deep')}><option value="">Automatic, now {plan.over ? 'the previous image' : 'a new image'}</option><option value="new">A new image</option><option value="over">The previous image</option><option value="deep">The same scene, with its depth</option></select></div>
       <div class="row"><label for="blend">Blending</label>
         <select id="blend" class="wide" value={settings.blend ?? 'none'} onchange={(e) => { const v = e.currentTarget.value as Blend; edit((s) => { s.blend = v; }); }}><option value="none">None</option><option value="alpha">Transparency</option><option value="add">Add</option><option value="multiply">Multiply</option></select></div>
       <div class="row"><label for="cull">Faces</label>
         <select id="cull" class="wide" value={settings.cull ?? 'none'} onchange={(e) => { const v = e.currentTarget.value as GPUCullMode; edit((s) => { s.cull = v; }); }}><option value="none">Both sides</option><option value="back">Hide the back</option><option value="front">Hide the front</option></select></div>
       <div class="row"><label for="topology">Primitive</label>
         <select id="topology" class="wide" value={settings.topology ?? 'triangle-list'} onchange={(e) => { const v = e.currentTarget.value as GPUPrimitiveTopology; edit((s) => { s.topology = v; }); }}><option value="triangle-list">Triangles</option><option value="triangle-strip">Triangle strip</option><option value="line-list">Lines</option><option value="line-strip">Line strip</option><option value="point-list">Points</option></select></div>
-      {#if plan.geometry === 'none' && plan.vertex}<div class="row"><label for="vertices">Vertices</label><input id="vertices" type="number" min="1" value={settings.vertices ?? (plan.inputs.length ? plan.buffers[0]?.length : plan.vertices)} onchange={(e) => { const v = whole(e); edit((s) => { s.vertices = v; }); }} /></div>{/if}
-      <div class="row"><label for="instances">Instances</label><input id="instances" type="number" min="1" value={plan.instances} onchange={(e) => { const v = whole(e); edit((s) => { s.instances = v; }); }} /></div>
+      {#if counts.length}
+        <div class="row"><label for="indirect" title="The graphics card reads how many vertices and instances to draw from a buffer">Indirect draw</label>
+          <select id="indirect" class="wide" value={plan.indirect ? `${plan.indirect.key}|${plan.indirect.label}` : ''} onchange={(e) => { const [key, ...label] = e.currentTarget.value.split('|'); edit((s) => { if (key) s.indirect = { key, label: label.join('|') }; else delete s.indirect; }); }}>
+            <option value="">No</option>{#each counts as c}<option value={`${c.key}|${c.label}`}>{c.label} of {c.name}</option>{/each}</select></div>
+      {/if}
+      {#if plan.geometry === 'none' && plan.vertex && !plan.indirect}<div class="row"><label for="vertices">Vertices</label><input id="vertices" type="number" min="1" value={settings.vertices ?? (plan.inputs.length ? plan.buffers[0]?.length : plan.vertices)} onchange={(e) => { const v = whole(e); edit((s) => { s.vertices = v; }); }} /></div>{/if}
+      {#if !plan.indirect}<div class="row"><label for="instances">Instances</label><input id="instances" type="number" min="1" value={plan.instances} onchange={(e) => { const v = whole(e); edit((s) => { s.instances = v; }); }} /></div>{/if}
       <label class="check"><input type="checkbox" checked={plan.depth} onchange={(e) => { const v = e.currentTarget.checked; edit((s) => { s.depth = v; }); }} /> Depth test</label>
     {/if}
     <div class="row"><label for="scale">Resolution</label>
-      <select id="scale" class="wide" value={plan.scale} onchange={(e) => { const v = +e.currentTarget.value; edit((s) => { s.scale = v; }); }}>{#each [[2, 'Double'], [1, 'Same as the preview'], [0.5, 'Half'], [0.25, 'Quarter'], [0.125, 'Eighth']] as [v, l]}<option value={v}>{l}</option>{/each}</select></div>
+      <select id="scale" class="wide" value={plan.scale} onchange={(e) => { const v = +e.currentTarget.value; edit((s) => { s.scale = v; }); }}>{#each [[2, 'Double'], [1, 'Same as the preview'], [0.5, 'Half'], [0.25, 'Quarter'], [0.125, 'Eighth'], [0.0625, 'Sixteenth'], [0.03125, 'Thirty-second'], [0, '256 × 128, for a color table']] as [v, l]}<option value={v}>{l}</option>{/each}</select></div>
     {#if plan.compute}
-      <div class="row"><span>Compute groups</span>
+      <div class="row groups"><span>Compute groups</span>
         {#each [0, 1, 2] as i}<input type="number" min="1" placeholder="auto" aria-label="Compute groups {'xyz'[i]}" value={settings.dispatch?.[i] ?? ''} onchange={(e) => { const n = whole(e); edit((s) => { if (n === undefined) delete s.dispatch; else { const d = [...(s.dispatch ?? [1, 1, 1])] as [number, number, number]; d[i] = n; s.dispatch = d; } }); }} />{/each}</div>
     {/if}
     <button class="link" onclick={() => edit((s) => { for (const k of Object.keys(s)) delete (s as Record<string, unknown>)[k]; Object.assign(s, { values: {}, sources: {}, inputs: {}, textures: {}, samplers: {}, buffers: {} }); })}>Reset everything in this pass</button>
@@ -209,6 +216,7 @@
   @container (min-width: 1180px) { .double { flex-grow: 3; } .double .uniforms { columns: 2; column-gap: 28px; } } .uniforms > :global(*) { break-inside: avoid; }
   h3 { font-size: 13px; font-weight: 600; margin: 0 0 6px; } h4 { font-size: 13px; font-weight: 500; color: var(--muted); margin: 10px 0 2px; }
   .row { display: grid; grid-template-columns: minmax(80px, 36%) minmax(0, 1fr); grid-auto-columns: minmax(56px, 84px); grid-auto-flow: column; gap: 6px; align-items: center; min-height: 30px; }
+  .groups { grid-template-columns: minmax(80px, 36%) repeat(3, minmax(0, 1fr)); }
   .row > label, .row > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } small { color: var(--muted); margin-left: 3px; } .row input { width: 100%; }
   .hint, .note { color: var(--muted); margin: 2px 0 0; } .note { padding: 10px 12px; border-bottom: 1px solid var(--line); } .bad { color: var(--error); }
   .check { display: flex; gap: 6px; align-items: center; color: var(--muted); padding: 3px 0; }

@@ -12,6 +12,10 @@ export type FrameInfo = {
   /** x, y, and where the button was last pressed; in pixels from the top left. */
   mouse: [number, number, number, number];
   model: Mat4; view: Mat4; projection: Mat4; eye: Vec3;
+  /** View × projection of the frame before, without its jitter. */
+  before: Mat4;
+  /** How far the camera is moved in this frame, in clip space. It is less than one pixel, and 0 when no pass asks for it. */
+  jitter: [number, number];
   sound: Sound;
 };
 
@@ -23,7 +27,7 @@ export function leavesOf(t: WType, path: string, name = path, offset = 0, out: L
 }
 
 export type AutoId = 'time' | 'delta' | 'frame' | 'resolution' | 'texel' | 'aspect' | 'mouse' | 'mouse01' | 'model' | 'view' | 'projection'
-  | 'viewProjection' | 'modelView' | 'mvp' | 'inverseModel' | 'inverseView' | 'inverseProjection' | 'inverseViewProjection' | 'normal' | 'eye' | 'phase' | 'bass' | 'middle' | 'treble' | 'volume' | `clip${Row}` | `world${Row}`;
+  | 'viewProjection' | 'modelView' | 'mvp' | 'inverseModel' | 'inverseView' | 'inverseProjection' | 'inverseViewProjection' | 'previousViewProjection' | 'jitter' | 'normal' | 'eye' | 'phase' | 'bass' | 'middle' | 'treble' | 'volume' | `clip${Row}` | `world${Row}`;
 type Row = 0 | 1 | 2 | 3;
 
 type Auto = { id: AutoId; label: string; fits: (t: Leaf['type']) => boolean; names: string[] };
@@ -57,6 +61,8 @@ export const AUTO: Auto[] = [
   { id: 'inverseView', label: 'Inverse view', fits: matrix, names: ['inverseview', 'viewinverse', 'invview', 'viewtoworld'] },
   { id: 'inverseProjection', label: 'Inverse projection', fits: matrix, names: ['inverseprojection', 'projectioninverse', 'invprojection', 'invproj'] },
   { id: 'inverseViewProjection', label: 'Inverse view × projection', fits: matrix, names: ['inverseviewprojection', 'viewprojectioninverse', 'invviewprojection', 'invviewproj', 'inverseviewproj'] },
+  { id: 'previousViewProjection', label: 'View × projection, previous frame', fits: matrix, names: ['previousviewprojection', 'previousviewproj', 'prevviewprojection', 'prevviewproj', 'lastviewprojection', 'viewprojectionprevious'] },
+  { id: 'jitter', label: 'Camera jitter (clip space)', fits: vector(2), names: ['jitter', 'camerajitter', 'jitteroffset', 'subpixeljitter'] },
   // Only when the person chooses them: nothing says that a uniform called Volume is about a song.
   { id: 'volume', label: 'Music, volume', fits: real, names: [] }, { id: 'bass', label: 'Music, bass', fits: real, names: [] },
   { id: 'middle', label: 'Music, middle', fits: real, names: [] }, { id: 'treble', label: 'Music, treble', fits: real, names: [] },
@@ -66,6 +72,9 @@ export const AUTO: Auto[] = [
     { id: `world${i}`, label: `World, row ${i + 1}`, fits: vector(4), names: rows(['world', 'model', 'worldmatrix', 'modelmatrix'], i) },
   ]),
 ];
+
+/** A point of the Halton sequence, from -0.5 to 0.5: the points of a few frames cover the pixel evenly. */
+export function halton(index: number, base: number) { let f = 1, r = 0; for (let i = index + 1; i > 0; i = Math.floor(i / base)) { f /= base; r += f * (i % base); } return r - 0.5; }
 
 /** iTime, u_Time, _Time and Time are the same name. */
 const plain = (name: string) => name.replace(/^(?:u_|g_|m_|_|[iu](?=[A-Z]))/, '').replace(/_/g, '').toLowerCase();
@@ -137,11 +146,16 @@ export function autoValue(id: AutoId, f: FrameInfo, bottomUp: boolean): number[]
     case 'inverseView': return invert(f.view);
     case 'inverseProjection': return invert(f.projection);
     case 'inverseViewProjection': return invert(viewProjection());
+    case 'previousViewProjection': return f.before;
+    case 'jitter': return [f.jitter[0], f.jitter[1], 0, 0];
   }
 }
 
 /** Color0..Color4 are the steps of a ramp, from dark to light; all white would hide the effect. */
 const RAMP = [[0.02, 0.03, 0.12, 1], [0.05, 0.18, 0.5, 1], [0.1, 0.5, 0.9, 1], [0.45, 0.85, 1, 1], [0.95, 1, 1, 1]];
+
+/** The direction of the sun is one for the whole scene. */
+export const isDirection = (leaf: Leaf) => leaf.type.kind === 'vec' && leaf.type.n >= 3 && DIRECTION.test(leaf.name);
 
 const COLOR = /colou?r|tint|albedo|diffuse/i, DIRECTION = /direction|lightdir|sundir/i;
 const ONE = /scale|intensity|speed|strength|amount|size|zoom|mix|opacity|alpha|brightness|power|exposure|radius|contrast|saturation/i;

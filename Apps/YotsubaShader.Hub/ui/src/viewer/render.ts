@@ -1,11 +1,11 @@
 import { pack, type Mesh } from './mesh';
-import { meshOf, type AssetRef, type Plan, type SamplerChoice, type TextureSource } from './resolve';
+import { lightOf, meshOf, type AssetRef, type Plan, type SamplerChoice, type TextureSource } from './resolve';
 import { MOVED, Moved, Movers, type Clip } from './rig';
 import { identity, multiply, transpose } from './math';
 import { Environment } from './environment';
 import { Webcam, type Music } from './live';
 import { Overlay, type ModelView } from './overlay';
-import { autoValue, sourceOf, valueOf, write, type FrameInfo } from './values';
+import { autoValue, halton, sourceOf, valueOf, write, type FrameInfo } from './values';
 import { withoutFlip, type Global, type TextureInfo } from './wgsl';
 
 const FORMAT: GPUTextureFormat = 'rgba16float', DEPTH: GPUTextureFormat = 'depth32float';
@@ -232,7 +232,7 @@ const formatOf = (type: Plan['inputs'][number]['type']): GPUVertexFormat => {
 };
 
 /** One moment of the scene. */
-export type Frame = Omit<FrameInfo, 'width' | 'height' | 'projection' | 'mouse'> & { mouse: number[]; projection: (aspect: number) => Float32Array; pose: (mesh: Mesh) => { clip: Clip | null; time: number } };
+export type Frame = Omit<FrameInfo, 'width' | 'height' | 'projection' | 'mouse' | 'before' | 'jitter'> & { mouse: number[]; projection: (aspect: number) => Float32Array; pose: (mesh: Mesh) => { clip: Clip | null; time: number } };
 export type Options = { show?: string | null; clear: number[]; /** Draws the environment behind. */ sky?: boolean; timer?: Timer | null; view?: ModelView; viewOf?: string };
 
 /** The canvas of the page: shows the image of a preview, or two with a line between them. */
@@ -406,8 +406,13 @@ export class Preview {
     return { texture, view: texture.createView(), width, height };
   }
 
+  private clearSkies() { for (const s of this.skies.values()) s.light.destroy(); this.skies.clear(); }
+
+  /** The view of the frame before. */
+  private seen: Float32Array | null = null;
+
   /** Starts again: empties the buffers and the images of the frames before. */
-  reset() { for (const s of this.states.values()) { this.free(s); s.uniforms.clear(); s.storages.clear(); s.images.clear(); s.now = []; s.last = []; s.raw = []; s.depth = s.vertices = s.indices = undefined; } }
+  reset() { this.seen = null; this.clearSkies(); for (const s of this.states.values()) { this.free(s); s.uniforms.clear(); s.storages.clear(); s.images.clear(); s.now = []; s.last = []; s.raw = []; s.depth = s.vertices = s.indices = undefined; } }
 
   /** Draws one moment and gives the image that is left, or null when no pass leaves one. */
   draw(frame: Frame, W: number, H: number, { show = null, clear, sky = false, timer = null, view = 'shader', viewOf }: Options): Target | null {
@@ -416,15 +421,21 @@ export class Preview {
     const colour = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC;
     const shown = this.plans, order = new Map(shown.map((p, i) => [p.item.key, i]));
     const feedback = new Set(shown.flatMap((p) => [...p.textures.values()].flatMap((t) => (t.kind === 'pass' && (order.get(t.key) ?? -1) >= order.get(p.item.key)! ? [t.key] : []))));
-    let previous: { target: Target } | null = null, final: Target | null = null;
+    type Scene = { images: Target[]; depth: Target; turned: boolean; w: number; h: number };
+    let previous: { target: Target; scene?: Scene } | null = null, final: Target | null = null;
     for (const mesh of new Set(shown.flatMap((p) => (p.item.mesh?.rig ? [p.item.mesh] : [])))) { const { clip, time } = frame.pose(mesh); this.gpu.moved(mesh).pose(encoder, clip, time); }
 
+    // A pass that smooths the edges with the frames before asks for the jitter: then the camera of every pass moves less than a pixel.
+    const moves = shown.some((p) => [...p.leaves.values()].some((l) => l.some((x) => sourceOf(x, p.item.hints[x.name], p.item.settings) === 'jitter')));
+    const jitter: [number, number] = moves ? [(halton(frame.frame % 16, 2) * 2) / W, (halton(frame.frame % 16, 3) * 2) / H] : [0, 0], seen = this.seen ?? frame.view;
     for (const plan of shown) {
       const s = this.states.get(plan.item.key)!, { module, settings } = plan.item;
-      const w = Math.max(1, Math.round(W * plan.scale)), h = Math.max(1, Math.round(H * plan.scale));
+      const [w, h] = plan.scale ? [Math.max(1, Math.round(W * plan.scale)), Math.max(1, Math.round(H * plan.scale))] : [256, 128]; // 0: the size of a color table
       const projection = frame.projection(w / h);
       if (plan.convention === 'vulkan') projection[5] *= -1;
-      const info: FrameInfo = { ...frame, width: w, height: h, projection, mouse: frame.mouse.map((m) => m * plan.scale) as FrameInfo['mouse'] };
+      const before = multiply(projection, seen), shake: [number, number] = [jitter[0], plan.convention === 'vulkan' ? -jitter[1] : jitter[1]];
+      projection[8] -= shake[0]; projection[9] -= shake[1];
+      const info: FrameInfo = { ...frame, width: w, height: h, projection, before, jitter: shake, mouse: frame.mouse.map((m) => m * plan.scale) as FrameInfo['mouse'] };
 
       for (const g of module.globals) {
         if (g.kind !== 'uniform') continue;
@@ -433,7 +444,8 @@ export class Preview {
         const data = new DataView(new ArrayBuffer(g.size));
         for (const leaf of plan.leaves.get(g.name)!) {
           const source = sourceOf(leaf, plan.item.hints[leaf.name], settings);
-          let v: ArrayLike<number> = source === 'manual' ? valueOf(leaf, plan.item.hints[leaf.name], settings, frame.time) : autoValue(source, info, plan.convention === 'opengl');
+          const light = lightOf(shown, plan, leaf);
+          let v: ArrayLike<number> = source === 'manual' ? valueOf(light?.leaf ?? leaf, plan.item.hints[leaf.name], light?.plan.item.settings ?? settings, frame.time) : autoValue(source, info, plan.convention === 'opengl');
           if (source !== 'manual' && leaf.type.kind === 'mat' && plan.rowVectors) v = transpose(v);
           write(data, leaf, v);
         }
@@ -442,9 +454,7 @@ export class Preview {
       }
       const storage = new Map<string, Buffer>();
       for (const b of plan.buffers) {
-        const owner = b.from && shown.find((p) => p.item.key === b.from);
-        const other = owner ? owner.buffers.find((x) => x.global.label === b.global.label) : undefined;
-        storage.set(b.global.name, owner && other ? this.storage(encoder, this.states.get(owner.item.key)!, owner, other) : this.storage(encoder, s, plan, b));
+        storage.set(b.global.name, this.shared(encoder, shown, plan, b));
         for (const bones of plan.bones) if (bones.global === b.global.name) {
           const { buffer } = storage.get(b.global.name)!, length = Math.min(bones.length || Infinity, plan.item.mesh?.rig?.palette.length ?? 1, Math.floor((buffer.size - bones.offset) / bones.stride)), data = new DataView(new ArrayBuffer(length * bones.stride));
           this.bones(data, plan, { ...bones, offset: 0 }, length);
@@ -469,6 +479,7 @@ export class Preview {
                 const from = this.states.get(source.key), later = (order.get(source.key) ?? -1) >= order.get(plan.item.key)!;
                 t = from && (later ? from.last : from.now.length ? from.now : [...from.images.values()])[source.target ?? 0];
               }
+              if (t && g.texture.view === 'cube' && g.texture.sample === 'float') return this.sky(encoder, source.kind === 'pass' ? source.key : 'previous', t.view, frame.time).view('cube', g.label)!;
               if (!t || g.texture.view !== '2d' || g.texture.sample !== 'float') return this.dummy(g.texture);
               if (source.flip ?? plan.convention === 'opengl') return this.flipped(encoder, s, g.name, t);
               return t.view;
@@ -501,8 +512,12 @@ export class Preview {
           if (turned) s.raw[i] = this.target(s.raw[i], w, h, FORMAT, colour);
         }
         s.depth = this.target(s.depth, w, h, DEPTH, GPUTextureUsage.RENDER_ATTACHMENT);
-        const out = turned ? s.raw : s.now, over = plan.over && previous;
+        const out = turned ? s.raw : s.now, over: boolean = plan.over && !!previous;
         if (over) this.gpu.copy(encoder, previous!.target.view, out[0].view, FORMAT, turned ? 'flip' : 'copy');
+        // The objects of one scene: all the images of the pass before, and its depth if it was drawn the same way up.
+        const scene: Scene | undefined = over && plan.deep ? previous!.scene : undefined, kept: number = scene ? Math.min(scene.images.length, targets) : over ? 1 : 0;
+        for (let i = 1; i < kept; i++) this.gpu.copy(encoder, scene!.images[i].view, out[i].view, FORMAT, turned ? 'flip' : 'copy');
+        const together: boolean = !!scene && scene.turned === turned && scene.w === w && scene.h === h, depth: Target = together ? scene!.depth : s.depth;
         const behind = !over && sky && !!environment;
         if (behind) environment.sky(encoder, out[0].view, frame.view, frame.projection(w / h) as Float32Array<ArrayBuffer>, turned);
 
@@ -510,16 +525,20 @@ export class Preview {
         const buffers = s.slots.map((slot) => (slot === 'moved' ? this.gpu.moved(mesh!).output : (slot === 'mesh' ? this.vertices(s, plan, mesh!) : storage.get(slot)!).buffer));
         const parts = mesh?.parts.length && [...plan.textures.values()].some((t) => t.kind === 'model') ? mesh.parts : [{ start: 0, count: mesh?.indices.length ?? 0, material: 0 }];
         const binds = parts.map((p) => group(s.render!, uses, p.material));
+        const from = plan.indirect && shown.find((p) => p.item.key === plan.indirect!.key), numbers = from?.buffers.find((b) => b.global.label === plan.indirect!.label);
+        const indirect = from && numbers ? this.shared(encoder, shown, from, numbers) : null, needs = mesh ? 20 : 16;
+        if (indirect && indirect.bytes < needs) throw new Error(`${plan.indirect!.label} needs at least ${needs / 4} numbers for an indirect draw.`);
         const pass = encoder.beginRenderPass({
-          colorAttachments: Array.from({ length: targets }, (_, i) => ({ view: out[i].view, loadOp: (over || behind) && i === 0 ? 'load' as const : 'clear' as const, storeOp: 'store' as const, clearValue: i === 0 ? clear : [0, 0, 0, 0] })),
-          depthStencilAttachment: { view: s.depth.view, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' },
+          colorAttachments: Array.from({ length: targets }, (_, i) => ({ view: out[i].view, loadOp: i < kept || (behind && i === 0) ? 'load' as const : 'clear' as const, storeOp: 'store' as const, clearValue: i === 0 ? clear : [0, 0, 0, 0] })),
+          depthStencilAttachment: { view: depth.view, depthClearValue: 1, depthLoadOp: together ? 'load' : 'clear', depthStoreOp: 'store' },
           timestampWrites: timer?.writes(plan.item.key),
         });
         pass.setPipeline(s.render);
         buffers.forEach((b, i) => pass.setVertexBuffer(i, b));
         if (mesh) {
           pass.setIndexBuffer(this.indices(s, mesh).buffer, 'uint32');
-          parts.forEach((p, i) => { pass.setBindGroup(0, binds[i]); pass.drawIndexed(p.count, plan.instances, p.start); });
+          if (indirect) { pass.setBindGroup(0, binds[0]); pass.drawIndexedIndirect(indirect.buffer, 0); }
+          else parts.forEach((p, i) => { pass.setBindGroup(0, binds[i]); pass.drawIndexed(p.count, plan.instances, p.start); });
           const wire = view === 'wire' && viewOf === plan.item.key ? s.wire?.() : null;
           if (wire) {
             const edges = this.gpu.overlay.wire(mesh);
@@ -530,11 +549,12 @@ export class Preview {
         } else {
           pass.setBindGroup(0, binds[0]);
           const fed = plan.buffers.find((b) => s.slots.includes(b.global.name));
-          pass.draw(settings.vertices ?? fed?.length ?? plan.vertices, plan.instances);
+          if (indirect) pass.drawIndirect(indirect.buffer, 0);
+          else pass.draw(settings.vertices ?? fed?.length ?? plan.vertices, plan.instances);
         }
         pass.end();
         if (turned) for (let i = 0; i < targets; i++) this.gpu.copy(encoder, s.raw[i].view, s.now[i].view, FORMAT, 'flip');
-        previous = { target: s.now[0] };
+        previous = { target: s.now[0], scene: { images: s.now.slice(0, targets), depth, turned, w, h } };
       } else if (plan.image) {
         const image = [...s.images.values()][0];
         s.now[0] = this.target(s.now[0], w, h, FORMAT, colour);
@@ -553,6 +573,7 @@ export class Preview {
     timer?.end(encoder);
     device.queue.submit([encoder.finish()]);
     timer?.collect();
+    this.seen = frame.view;
     // What a pass drew now is what an effect that accumulates reads in the next frame.
     for (const key of feedback) { const s = this.states.get(key); if (s) [s.now, s.last] = [s.last, s.now]; }
     return final;
@@ -568,6 +589,17 @@ export class Preview {
     }
   }
 
+  /** The buffer of a pass. It may be shared with a pass that takes it from another one: go back to the pass that made it. */
+  private shared(encoder: GPUCommandEncoder, shown: Plan[], plan: Plan, b: Plan['buffers'][number]): Buffer {
+    let owner = plan, own = b;
+    while (own.from) {
+      const up = shown.find((p) => p.item.key === own.from), other = up?.buffers.find((x) => x.global.label === b.global.label);
+      if (!up || !other) break;
+      owner = up; own = other;
+    }
+    return this.storage(encoder, this.states.get(owner.item.key)!, owner, own);
+  }
+
   private storage(encoder: GPUCommandEncoder, s: State, plan: Plan, b: Plan['buffers'][number]): Buffer {
     const bytes = Math.max(16, Math.ceil((b.fixed ? b.global.size : b.offset + b.stride * b.length) / 16) * 16);
     if (bytes > MAX_BUFFER) throw new Error(`${b.global.label} needs ${Math.round(bytes / 1048576)} MB. Use fewer elements.`);
@@ -577,7 +609,7 @@ export class Preview {
     if (old?.signature === signature) return follow(old);
     old?.buffer.destroy();
     const { device } = this.gpu;
-    const buffer = device.createBuffer({ size: bytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
+    const buffer = device.createBuffer({ size: bytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.VERTEX | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
     if (b.fill === 'random') {
       const v = new Float32Array(bytes / 4);
       for (let i = 0; i < v.length; i++) v[i] = Math.random();
@@ -604,6 +636,15 @@ export class Preview {
     const buffer = this.gpu.device.createBuffer({ size: mesh.indices.byteLength, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
     this.gpu.device.queue.writeBuffer(buffer, 0, mesh.indices as Uint32Array<ArrayBuffer>);
     return (s.indices = { buffer, signature: mesh.id, bytes: mesh.indices.byteLength });
+  }
+
+  private skies = new Map<string, { light: Environment; time: number; drawn: GPUCommandEncoder | null }>();
+  /** The image of a pass, seen as a map of the whole sky, made into the light that arrives from each side. */
+  private sky(encoder: GPUCommandEncoder, key: string, image: GPUTextureView, time: number): Environment {
+    let s = this.skies.get(key);
+    if (!s) this.skies.set(key, (s = { light: new Environment(this.gpu.device, null, (...a) => this.gpu.copy(...a)), time: -1, drawn: null }));
+    if (s.drawn !== encoder) { s.light.follow(encoder, image, s.time === time); s.drawn = encoder; s.time = time; }
+    return s.light;
   }
 
   private flipped(encoder: GPUCommandEncoder, s: State, name: string, t: Target): GPUTextureView {
@@ -644,7 +685,7 @@ export class Preview {
     return v;
   }
 
-  dispose() { this.building++; for (const s of this.states.values()) this.free(s); this.states.clear(); this.plans = []; this.debug.image?.texture.destroy(); this.debug.depth?.texture.destroy(); this.debug = {}; }
+  dispose() { this.building++; this.clearSkies(); for (const s of this.states.values()) this.free(s); this.states.clear(); this.plans = []; this.debug.image?.texture.destroy(); this.debug.depth?.texture.destroy(); this.debug = {}; }
 }
 
 const targetsOf = (p: Plan) => Math.max(1, ...(p.fragment?.outputs ?? []).flatMap((o) => (o.location === undefined ? [] : [o.location + 1])));

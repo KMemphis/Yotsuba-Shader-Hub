@@ -102,17 +102,16 @@ fn level_for(chance: f32, n: f32) -> f32 {
 }`;
 
 export class Environment {
-  readonly flat: GPUTexture; readonly cube: GPUTexture; readonly diffuse: GPUTexture;
+  readonly flat: GPUTexture; private cube: GPUTexture; private diffuse: GPUTexture;
   private source: GPUTexture;
   private pipelines = new Map<string, GPURenderPipeline>();
   private module: GPUShaderModule; private sampler: GPUSampler; private skyInfo: GPUBuffer[];
   private baked = '';
+  private faces: GPUBuffer[] = []; private back: [GPUTexture, GPUTexture] | null = null; private step = -1;
 
-  constructor(private device: GPUDevice, bytes: Uint8Array, private copy: (encoder: GPUCommandEncoder, from: GPUTextureView, to: GPUTextureView, format: GPUTextureFormat, mode: 'copy') => void) {
-    const { width, height, data } = readHdr(bytes), max = device.limits.maxTextureDimension2D;
+  constructor(private device: GPUDevice, bytes: Uint8Array | null, private copy: (encoder: GPUCommandEncoder, from: GPUTextureView, to: GPUTextureView, format: GPUTextureFormat, mode: 'copy') => void) {
+    const { width, height, data } = bytes ? readHdr(bytes) : { width: 1024, height: 512, data: null }, max = device.limits.maxTextureDimension2D;
     if (Math.max(width, height) > max) throw new Error(`The .hdr image is larger than ${max} pixels.`);
-    const raw = device.createTexture({ size: [width, height], format: 'rgb9e5ufloat', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
-    device.queue.writeTexture({ texture: raw }, data, { bytesPerRow: width * 4 }, [width, height]);
     const w = Math.min(width, 4096), h = Math.max(1, Math.round((height * w) / width)), usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC;
     const make = (size: number[], levels: number) => device.createTexture({ size, format: FORMAT, mipLevelCount: levels, usage });
     const all = 1 + Math.floor(Math.log2(Math.max(w, h)));
@@ -120,6 +119,9 @@ export class Environment {
     this.module = device.createShaderModule({ code: CODE });
     this.sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', addressModeU: 'repeat', addressModeV: 'clamp-to-edge' });
     this.skyInfo = [0, 1].map(() => device.createBuffer({ size: 80, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }));
+    if (!data) return;
+    const raw = device.createTexture({ size: [width, height], format: 'rgb9e5ufloat', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+    device.queue.writeTexture({ texture: raw }, data, { bytesPerRow: width * 4 }, [width, height]);
     const encoder = device.createCommandEncoder();
     copy(encoder, raw.createView(), level(this.source, 0), FORMAT, 'copy');
     this.mips(encoder, this.source);
@@ -160,6 +162,28 @@ export class Environment {
     for (const b of used) b.destroy();
   }
 
+  /**
+   * Makes the cubes from an image drawn by a pass, the whole sky seen as a map. One side in each frame, and the six are
+   * changed together: a sky moves slowly and this way it costs little. The first time, and with the time stopped (`whole`), all of them are made at once.
+   */
+  follow(encoder: GPUCommandEncoder, image: GPUTextureView, whole = false) {
+    if (!this.faces.length) for (let f = 0; f < 6; f++) for (let m = 0; m < LEVELS; m++) {
+      const b = this.device.createBuffer({ size: 80, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      this.device.queue.writeBuffer(b, 0, new Float32Array([0, 1, f, m / (LEVELS - 1)])); this.faces.push(b);
+    }
+    const first = whole || this.step < 0;
+    if (first || this.step === 0) { this.copy(encoder, image, level(this.source, 0), FORMAT, 'copy'); this.mips(encoder, this.source); }
+    this.back ??= [this.cube, this.diffuse].map((t) => this.device.createTexture({ size: [t.width, t.height, 6], format: FORMAT, mipLevelCount: t.mipLevelCount, usage: t.usage })) as [GPUTexture, GPUTexture];
+    const [cube, diffuse] = first ? [this.cube, this.diffuse] : this.back;
+    for (const f of first ? [0, 1, 2, 3, 4, 5] : [this.step]) {
+      const face = (t: GPUTexture, mip: number) => t.createView({ dimension: '2d', baseArrayLayer: f, arrayLayerCount: 1, baseMipLevel: mip, mipLevelCount: 1 });
+      for (let m = 0; m < LEVELS; m++) this.paint(encoder, 'shine', this.source, face(cube, m), this.faces[f * LEVELS + m]);
+      this.paint(encoder, 'soft', this.source, face(diffuse, 0), this.faces[f * LEVELS]);
+    }
+    if (!first && this.step === 5) { this.back = [this.cube, this.diffuse]; this.cube = cube; this.diffuse = diffuse; }
+    this.step = first ? 0 : (this.step + 1) % 6;
+  }
+
   /** `upsideDown` for a shader of OpenGL, whose image is turned over at the end. */
   sky(encoder: GPUCommandEncoder, to: GPUTextureView, view: Mat4, projection: Mat4, upsideDown: boolean) {
     const own = this.skyInfo[+upsideDown];
@@ -172,6 +196,6 @@ export class Environment {
     if (kind === 'cube') return (/irradian|diffuse|ambient/i.test(name) ? this.diffuse : this.cube).createView({ dimension: 'cube' });
     return null;
   }
-  destroy() { for (const t of [this.source, this.flat, this.cube, this.diffuse]) t.destroy(); for (const b of this.skyInfo) b.destroy(); }
+  destroy() { for (const t of [this.source, this.flat, this.cube, this.diffuse, ...(this.back ?? [])]) t.destroy(); for (const b of [...this.skyInfo, ...this.faces]) b.destroy(); }
 }
 const level = (t: GPUTexture, i: number) => t.createView({ dimension: '2d', baseMipLevel: i, mipLevelCount: 1, baseArrayLayer: 0, arrayLayerCount: 1 });

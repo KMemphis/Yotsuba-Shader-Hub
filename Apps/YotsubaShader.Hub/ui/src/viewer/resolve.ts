@@ -1,7 +1,7 @@
 // Decides how each pass runs: what the person chose plus a sensible value for everything they did not. The renderer
 // draws this and the inspector shows it, so what is on screen is always what the controls say.
 import { matchAttribute, type Material, type Mesh, type Shape } from './mesh';
-import { autoOf, leavesOf, usesRowVectors, type AutoId, type Hint, type Leaf } from './values';
+import { autoOf, isDirection, leavesOf, usesRowVectors, type AutoId, type Hint, type Leaf } from './values';
 import type { Timeline } from './tracks';
 import { elements, parseType, type Global, type Module, type Param, type WType } from './wgsl';
 
@@ -34,9 +34,12 @@ export type Settings = {
   samplers: Record<string, SamplerChoice>;
   buffers: Record<string, { length?: number; fill?: BufferFill; from?: string }>;
   convention?: Convention;
-  output?: 'new' | 'over';
+  /** 'deep' draws in all the images of the previous pass and keeps its depth, like the objects of one scene. */
+  output?: 'new' | 'over' | 'deep';
   depth?: boolean; cull?: GPUCullMode; blend?: Blend; topology?: GPUPrimitiveTopology;
   vertices?: number; instances?: number; scale?: number; dispatch?: [number, number, number];
+  /** Indirect draw: the buffer of a pass where the graphics card finds how many vertices and instances to draw. */
+  indirect?: { key: string; label: string };
 };
 export const emptySettings = (): Settings => ({ values: {}, sources: {}, inputs: {}, textures: {}, samplers: {}, buffers: {} });
 
@@ -53,7 +56,8 @@ export type Plan = {
   bones: BonesPlan[];
   convention: Convention; geometry: Geometry; inputs: InputPlan[]; leaves: Map<string, Leaf[]>; rowVectors: boolean;
   textures: Map<string, TextureSource & { flip?: boolean }>; buffers: BufferPlan[];
-  over: boolean; depth: boolean; vertices: number; instances: number; scale: number;
+  over: boolean; deep: boolean; depth: boolean; vertices: number; instances: number; scale: number;
+  indirect: { key: string; label: string } | null;
   /** The pass leaves an image that the next ones can read. */
   image: boolean;
 };
@@ -182,11 +186,22 @@ export function resolve(items: PassItem[], environment = false): Plan[] {
     plans.push({
       item, index, vertex, fragment, compute, bones, convention, geometry, inputs, leaves, textures, buffers,
       rowVectors: s.rowVectors ?? usesRowVectors(module.code, matrices.map((l) => l.name)),
-      over: !!before && (s.output ? s.output === 'over' : !usedPrevious && !(screen && !s.blend)),
-      depth: s.depth ?? (geometry !== 'none' && geometry !== 'quad'),
+      over: !!before && (s.output ? s.output !== 'new' : !usedPrevious && !(screen && !s.blend)),
+      deep: s.output === 'deep',
+      depth: s.depth ?? (s.output === 'deep' || (geometry !== 'none' && geometry !== 'quad')),
+      indirect: s.indirect && [...plans, { item, buffers }].some((p) => p.item.key === s.indirect!.key && p.buffers.some((b) => b.global.label === s.indirect!.label)) ? s.indirect : null,
       vertices: s.vertices ?? 3, instances: s.instances ?? 1, scale: s.scale ?? 1,
       image: !!fragment || (!!compute && module.globals.some((g) => g.kind === 'image' && g.access !== 'read-only')),
     });
   });
   return plans;
+}
+
+/** A direction of the light that nobody set in this pass takes the one of the nearest pass before it where it was set. */
+export function lightOf(plans: Plan[], plan: Plan, leaf: Leaf, settings = plan.item.settings): { leaf: Leaf; plan: Plan } | null {
+  const own = (s: Settings, path: string) => !!(s.values[path] || s.sources[path] || s.timeline?.tracks[path]);
+  if (!isDirection(leaf) || own(settings, leaf.path)) return null;
+  for (let i = plans.findIndex((p) => p.item.key === plan.item.key) - 1; i >= 0; i--)
+    for (const list of plans[i].leaves.values()) for (const l of list) if (l.name === leaf.name && own(plans[i].item.settings, l.path)) return { leaf: l, plan: plans[i] };
+  return null;
 }

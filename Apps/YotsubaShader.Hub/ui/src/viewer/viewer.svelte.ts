@@ -270,7 +270,11 @@ class Viewer {
     void this.compileAll();
   }
   remove(key: string) {
-    const i = this.passes.findIndex((p) => p.key === key);
+    const i = this.passes.findIndex((p) => p.key === key), gone = this.settingsOf(this.passes[i]).output, before = this.passes[i - 1];
+    // Whoever read the scene from this pass now reads it from the pass before, which drew in the same scene.
+    if (before && (gone === 'deep' || gone === 'over')) for (const p of this.passes) for (const t of Object.values(this.settingsOf(p).textures)) {
+      if (t.kind === 'pass' && t.key === key && (gone === 'deep' || !t.target)) t.key = before.key;
+    }
     this.passes.splice(i, 1);
     if (this.selected === key) this.selected = this.passes[Math.min(i, this.passes.length - 1)]?.key ?? '';
     if (this.show === key) this.show = null;
